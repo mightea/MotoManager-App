@@ -74,7 +74,7 @@ struct ApiTokensView: View {
         Section {
             VStack(alignment: .leading, spacing: Theme.Spacing.s) {
                 Text("Tokens erlauben KI-Assistenten wie Claude Zugriff auf die eigenen Daten.")
-                Text("**Lesen** – nur abfragen.\n**Lesen & Schreiben** – zusätzlich Wartungen, Tankstopps, Probleme, Ausgaben und Teile anlegen. Nie löschen, nie Admin.")
+                Text("**Lesen** – nur abfragen.\n**Lesen & Schreiben** – zusätzlich Wartungen, Tankstopps, Probleme, Ausgaben und Teile anlegen sowie Motorräder und Vorbesitzer anlegen und bearbeiten. Nie löschen, nie Admin.")
                     .foregroundStyle(.secondary)
             }
             .font(.subheadline)

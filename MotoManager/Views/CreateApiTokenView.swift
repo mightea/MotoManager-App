@@ -87,7 +87,7 @@ private struct ApiTokenFormSheet: View {
                 .labelsHidden()
                 Text(scope == .read
                      ? "Der Assistent kann Daten nur abfragen."
-                     : "Der Assistent kann zusätzlich Wartungen, Tankstopps, Probleme, Ausgaben und Teile anlegen – nie löschen, nie Admin.")
+                     : "Der Assistent kann zusätzlich Wartungen, Tankstopps, Probleme, Ausgaben und Teile anlegen sowie Motorräder und Vorbesitzer anlegen und bearbeiten – nie löschen, nie Admin.")
                     .scaledFont(11, weight: .medium)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
