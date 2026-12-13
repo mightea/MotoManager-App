@@ -143,9 +143,10 @@ struct: a name is identity, not tuning, so the settings version and "reset to de
 alone.
 
 - **Value:** the name as UTF-8, no terminating NUL, at most 20 bytes (not characters: "ä" is 2).
-- **Default:** `moto-monitor XXXX`, where `XXXX` is four upper-case hex digits taken from the
-  board's identity (last two bytes of the Bluetooth identity address, or of the device id). Two
-  factory-fresh boards are therefore already distinguishable. 17 bytes.
+- **Default:** `moto-monitor XXXX`, where `XXXX` is the last two bytes of the board's Bluetooth
+  identity address as four upper-case hex digits (`EEFF` for `AA:BB:CC:DD:EE:FF`). Two
+  factory-fresh boards are therefore already distinguishable. 17 bytes. The app cannot compute
+  this itself (iOS does not show the address); it only reads the name.
 - **Read** returns the name in use (the default if none is stored).
 - **Write** rules, checked in this order; on failure nothing changes:
 
@@ -252,11 +253,9 @@ read callback is `bt_gatt_attr_read()` on the live struct.
 6. **Bonds.** How many bonds, and is a "delete bonds" command wanted (reserved `0x02`)?
 7. **Device info.** Is the custom struct fine, or should firmware/hardware revision go into the
    standard Device Information Service (0x180A) instead?
-8. **Name.** Is manufacturer data with the test company id `0xFFFF` acceptable as the marker, or
-   is there a better fixed marker (a 16-bit service UUID, the Appearance value)? Which bytes make
-   the default suffix: identity address or device id? Can the scan response be updated while a
-   phone is connected, or only at the next advertising restart? Should the standard GAP Device
-   Name characteristic (0x2A00) be writable as well, or stay read-only (proposed: read-only, so
-   that renaming needs the encrypted link)?
+8. **Name.** Decided with the firmware side on 2026-12-13, no open point: the marker
+   `FF FF 4D 4D` is accepted; the default suffix is the last two bytes of the identity address;
+   the scan response is updated at once, also while a phone is connected; GAP Device Name
+   (0x2A00) stays read-only; 20 bytes is the limit and nothing else goes into the scan response.
 9. **Diagnostics.** When the binary diagnostics format replaces the text log, it can become
    further characteristics of this service (live values, crank trace transfer, stored history).
