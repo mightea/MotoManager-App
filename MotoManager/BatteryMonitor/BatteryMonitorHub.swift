@@ -72,6 +72,15 @@ final class BatteryMonitorHub: ObservableObject {
         persistLinks()
     }
 
+    /// The board was renamed: the link and the open connection carry the new name.
+    func renameDevice(for key: String, to name: String) {
+        guard var link = links[key], link.deviceName != name else { return }
+        link.deviceName = name
+        links[key] = link
+        persistLinks()
+        connections[key]?.deviceName = name
+    }
+
     private func persistLinks() {
         if let data = try? JSONEncoder().encode(links) { defaults.set(data, forKey: Self.linksKey) }
     }
@@ -138,7 +147,7 @@ final class BatteryMonitorConnection: ObservableObject {
     @Published private(set) var sessionsVersion = 0
 
     let bikeName: String
-    let deviceName: String
+    @Published fileprivate(set) var deviceName: String
     let transport: MonitorTransport
     let sessionsDirectory: URL
 

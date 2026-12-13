@@ -29,6 +29,8 @@ nonisolated enum MonitorError: Error, Equatable, LocalizedError {
     case notConnected
     /// The board has no configuration service (today's test firmware).
     case configurationUnavailable
+    /// The board has the configuration service, but cannot be renamed.
+    case nameUnavailable
     /// The board wants an encrypted link and did not accept pairing now.
     case pairingRequired
     /// The phone still has a bond the board has deleted.
@@ -44,6 +46,8 @@ nonisolated enum MonitorError: Error, Equatable, LocalizedError {
             "Der Monitor ist nicht verbunden."
         case .configurationUnavailable:
             "Diese Firmware lässt sich noch nicht konfigurieren."
+        case .nameUnavailable:
+            "Diese Firmware kann dem Monitor noch keinen Namen geben."
         case .pairingRequired:
             "Der Monitor muss zuerst mit diesem iPhone gekoppelt werden. Sicherung ziehen und wieder "
                 + "einsetzen, dann innerhalb von 60 Sekunden erneut verbinden."
@@ -121,6 +125,27 @@ struct MonitorConfigClient {
     func resetToDefaults() async throws -> MonitorSettings {
         try await transport.write(Data([MonitorCommand.resetToDefaults.rawValue]), to: .command)
         return try await settings()
+    }
+
+    /// The board's name, or `nil` if its firmware cannot be renamed.
+    func name() async throws -> String? {
+        do {
+            let data = try await transport.read(.name)
+            guard let name = MonitorDeviceName.decode(data) else {
+                throw MonitorError.unreadable("Name ist kein UTF-8")
+            }
+            return name
+        } catch MonitorError.nameUnavailable {
+            return nil
+        }
+    }
+
+    /// Renames the board and returns the name it uses afterwards. An empty
+    /// name gives it its default name back.
+    func rename(_ name: String) async throws -> String {
+        guard MonitorDeviceName.issue(name) == nil else { throw MonitorError.rejected(.outOfRange) }
+        try await transport.write(MonitorDeviceName.encoded(name), to: .name)
+        return try await self.name() ?? MonitorDeviceName.normalized(name)
     }
 
     private static func unreadable(_ error: Error) -> MonitorError {

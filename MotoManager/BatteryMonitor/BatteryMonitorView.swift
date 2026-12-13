@@ -30,7 +30,9 @@ struct BatteryMonitorView: View {
         NavigationStack {
             Group {
                 if let connection = hub.connection(for: key, bikeName: bikeName) {
-                    MonitorDashboard(connection: connection) { hub.removeLink(for: key) }
+                    MonitorDashboard(connection: connection, onRename: { hub.renameDevice(for: key, to: $0) }) {
+                        hub.removeLink(for: key)
+                    }
                 } else {
                     MonitorPairingView { found in
                         hub.setLink(MonitorLink(peripheralId: found.id, deviceName: found.name, linkedAt: Date()),
@@ -148,6 +150,7 @@ struct MonitorPairingView: View {
 
 struct MonitorDashboard: View {
     @ObservedObject var connection: BatteryMonitorConnection
+    var onRename: (String) -> Void = { _ in }
     let onUnlink: () -> Void
 
     @State private var showingConfig = false
@@ -167,7 +170,7 @@ struct MonitorDashboard: View {
         }
         .scrollContentBackground(.hidden)
         .sheet(isPresented: $showingConfig) {
-            MonitorConfigView(client: connection.config)
+            MonitorConfigView(client: connection.config, suggestedName: connection.bikeName, onRenamed: onRename)
                 .glassSheet()
         }
         .confirmationDialog("Verknüpfung entfernen?", isPresented: $confirmingUnlink, titleVisibility: .visible) {

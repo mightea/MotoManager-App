@@ -5,6 +5,10 @@ import SwiftUI
 /// `MonitorTransport`, so it runs with the simulated board too.
 struct MonitorConfigView: View {
     let client: MonitorConfigClient
+    /// Offered as the board's name, usually the bike it is linked to.
+    var suggestedName = ""
+    /// The board has a new name.
+    var onRenamed: (String) -> Void = { _ in }
 
     private enum Phase: Equatable {
         case loading
@@ -20,6 +24,9 @@ struct MonitorConfigView: View {
     /// Field id → what the user typed.
     @State private var texts: [String: String] = [:]
     @State private var profileShown = MonitorChemistry.leadAcid
+    /// The board's name; `nil` if its firmware cannot be renamed.
+    @State private var storedName: String?
+    @State private var nameText = ""
     @State private var errorMessage: String?
     @State private var confirmingReset = false
     @State private var isResetting = false
@@ -47,9 +54,18 @@ struct MonitorConfigView: View {
         return result
     }
 
+    private var nameChanged: Bool {
+        guard let storedName else { return false }
+        return MonitorDeviceName.normalized(nameText) != storedName
+    }
+
+    private var nameProblem: String? { storedName == nil ? nil : MonitorDeviceName.issue(nameText) }
+
+    private var hasEdits: Bool { draft != stored || nameChanged }
+
     private var canSave: Bool {
-        guard phase == .ready, !isResetting, let draft else { return false }
-        return draft.isValid && draft != stored
+        guard phase == .ready, !isResetting, let draft, nameProblem == nil else { return false }
+        return draft.isValid && hasEdits
     }
 
     var body: some View {
@@ -57,7 +73,7 @@ struct MonitorConfigView: View {
             title: "Monitor konfigurieren",
             canSave: canSave,
             // Only edits count: the values arrive after the sheet opened.
-            tracked: [phase == .ready && draft != stored],
+            tracked: [phase == .ready && hasEdits],
             error: errorMessage,
             onSave: save
         ) {
@@ -89,7 +105,7 @@ struct MonitorConfigView: View {
             Button("Zurücksetzen", role: .destructive) { Task { await reset() } }
             Button("Abbrechen", role: .cancel) { }
         } message: {
-            Text("Alle Einstellungen des Monitors werden durch die Vorgaben der Firmware ersetzt.")
+            Text("Alle Einstellungen des Monitors werden durch die Vorgaben der Firmware ersetzt. Der Name bleibt.")
         }
     }
 
@@ -98,6 +114,7 @@ struct MonitorConfigView: View {
     @ViewBuilder
     private var form: some View {
         if let info { deviceInfo(info) }
+        if storedName != nil { nameField }
 
         VStack(alignment: .leading, spacing: 6) {
             FormLabel("Batterieart")
@@ -176,6 +193,32 @@ struct MonitorConfigView: View {
         }
     }
 
+    private var nameField: some View {
+        let suggestion = MonitorDeviceName.suggestion(from: suggestedName)
+        return VStack(alignment: .leading, spacing: 4) {
+            FormField("Name", hint: nameProblem == nil
+                ? "So erscheint der Monitor bei der Suche. Höchstens \(MonitorDeviceName.maxLength) Bytes; leer = Standardname."
+                : nil) {
+                TextField("", text: $nameText, prompt: formPrompt(MonitorDeviceName.defaultPrefix))
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .accessibilityIdentifier("monitorConfig.name")
+            }
+            if let nameProblem {
+                Text(nameProblem)
+                    .scaledFont(11, weight: .semibold)
+                    .foregroundStyle(Theme.Colors.accent)
+                    .accessibilityIdentifier("monitorConfig.name.error")
+            }
+            if !suggestion.isEmpty, MonitorDeviceName.normalized(nameText) != suggestion {
+                Button("«\(suggestion)» übernehmen") { nameText = suggestion }
+                    .scaledFont(12, weight: .semibold)
+                    .tint(Theme.Colors.primary)
+                    .accessibilityIdentifier("monitorConfig.name.suggestion")
+            }
+        }
+    }
+
     private func infoRow(_ label: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(label).foregroundStyle(.secondary)
@@ -240,6 +283,8 @@ struct MonitorConfigView: View {
                 return
             }
             let settings = try await client.settings()
+            storedName = try await client.name()
+            nameText = storedName ?? ""
             self.info = info
             show(settings)
             if let active = info.activeChemistry { profileShown = active }
@@ -253,8 +298,16 @@ struct MonitorConfigView: View {
         errorMessage = nil
         guard let draft else { return false }
         do {
-            try await client.save(draft)
-            stored = draft
+            if nameChanged {
+                let name = try await client.rename(nameText)
+                storedName = name
+                nameText = name
+                onRenamed(name)
+            }
+            if draft != stored {
+                try await client.save(draft)
+                stored = draft
+            }
             return true
         } catch {
             errorMessage = error.localizedDescription

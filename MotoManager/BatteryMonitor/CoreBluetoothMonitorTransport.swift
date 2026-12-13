@@ -10,7 +10,7 @@ struct DiscoveredMonitor: Identifiable, Equatable {
     let id: UUID
     var name: String
     var rssi: Int
-    /// Named "moto-monitor", as opposed to any other BTHome device.
+    /// A moto-monitor (by its marker or default name), as opposed to any other BTHome device.
     var isMonitor: Bool
     var preview: BTHomePreview?
     var lastSeen: Date
@@ -136,7 +136,8 @@ extension MonitorCentral: CBCentralManagerDelegate {
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         let serviceData = (advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data])?[CBUUID(string: MonitorUUID.btHome)]
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name
-        let isMonitor = name?.lowercased().hasPrefix("moto-monitor") ?? false
+        let isMonitor = MonitorAdvertising.isMonitor(
+            name: name, manufacturerData: advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data)
         guard isMonitor || serviceData != nil else { return }
 
         let preview = serviceData.flatMap(BTHomePreview.init(serviceData:))
@@ -323,7 +324,10 @@ final class CoreBluetoothMonitorTransport: NSObject, MonitorTransport {
     private func target(_ characteristic: MonitorConfigCharacteristic) throws -> (CBPeripheral, CBCharacteristic) {
         guard state == .connected, let peripheral else { throw MonitorError.notConnected }
         guard let target = configCharacteristics[characteristic] else {
-            throw configDiscovered ? MonitorError.configurationUnavailable : MonitorError.notConnected
+            guard configDiscovered else { throw MonitorError.notConnected }
+            // An older firmware has the service without the name.
+            throw characteristic == .name && !configCharacteristics.isEmpty
+                ? MonitorError.nameUnavailable : MonitorError.configurationUnavailable
         }
         return (peripheral, target)
     }

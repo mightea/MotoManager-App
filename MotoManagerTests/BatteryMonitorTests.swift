@@ -381,6 +381,73 @@ struct MonitorConfigClientTests {
         #expect(mock.storedSettings == valid)
     }
 
+    @Test func renamesTheBoardAndRestoresTheDefaultName() async throws {
+        let (mock, client) = connected()
+        #expect(try await client.name() == MockMonitorTransport.defaultName)
+
+        #expect(try await client.rename("  BMW R 100/7 ") == "BMW R 100/7")
+        #expect(mock.storedName == "BMW R 100/7")
+        #expect(mock.name == "BMW R 100/7")
+
+        // Resetting the settings leaves the name alone.
+        _ = try await client.resetToDefaults()
+        #expect(try await client.name() == "BMW R 100/7")
+
+        #expect(try await client.rename("") == MockMonitorTransport.defaultName)
+        #expect(mock.storedName == nil)
+    }
+
+    @Test func namesAreLimitedTo20BytesOfUTF8() async throws {
+        let (mock, client) = connected()
+        #expect(MonitorDeviceName.issue("12345678901234567890") == nil)
+        #expect(MonitorDeviceName.issue("123456789012345678901") != nil)
+        // 19 characters, but 21 bytes: two umlauts count twice.
+        #expect(MonitorDeviceName.issue("Zündapp KS 601 grün") != nil)
+        #expect(MonitorDeviceName.issue("Zündapp KS 601") == nil)
+        #expect(MonitorDeviceName.issue("Tab\there") != nil)
+        #expect(MonitorDeviceName.issue("   ") == nil)
+
+        await #expect(throws: MonitorError.rejected(.outOfRange)) {
+            _ = try await client.rename("123456789012345678901")
+        }
+        // The board checks too, whatever a client sends.
+        await #expect(throws: MonitorError.rejected(.invalidLength)) {
+            try await mock.write(Data(repeating: 0x41, count: 21), to: .name)
+        }
+        await #expect(throws: MonitorError.rejected(.outOfRange)) {
+            try await mock.write(Data([0x41, 0x0A]), to: .name)
+        }
+        await #expect(throws: MonitorError.rejected(.outOfRange)) {
+            try await mock.write(Data([0xC3]), to: .name) // cut-off UTF-8
+        }
+        #expect(mock.storedName == nil)
+    }
+
+    @Test func suggestsABikeNameThatFits() {
+        #expect(MonitorDeviceName.suggestion(from: "BMW R 100/7") == "BMW R 100/7")
+        let long = MonitorDeviceName.suggestion(from: "Moto Guzzi V7 850 Special Édition")
+        #expect(long.utf8.count <= MonitorDeviceName.maxLength)
+        #expect(long == "Moto Guzzi V7 850 Sp")
+        #expect(MonitorDeviceName.issue(long) == nil)
+        // Never cuts a character in half.
+        #expect(MonitorDeviceName.suggestion(from: "ääääääääääää").utf8.count == 20)
+    }
+
+    @Test func aFirmwareWithoutTheNameStillConfigures() async throws {
+        let (mock, client) = connected()
+        mock.hasNameCharacteristic = false
+        #expect(try await client.name() == nil)
+        #expect(try await client.settings() == .defaults)
+        await #expect(throws: MonitorError.nameUnavailable) { _ = try await client.rename("BMW") }
+    }
+
+    @Test func recognisesARenamedBoardByItsMarker() {
+        #expect(MonitorAdvertising.isMonitor(name: "moto-monitor 4D4F", manufacturerData: nil))
+        #expect(MonitorAdvertising.isMonitor(name: "BMW R 100/7", manufacturerData: Data([0xFF, 0xFF, 0x4D, 0x4D])))
+        #expect(!MonitorAdvertising.isMonitor(name: "BMW R 100/7", manufacturerData: nil))
+        #expect(!MonitorAdvertising.isMonitor(name: nil, manufacturerData: Data([0x4C, 0x00, 0x10, 0x05])))
+    }
+
     @Test func reportsMissingServicePairingAndLostLink() async {
         let (mock, client) = connected()
         mock.hasConfigurationService = false

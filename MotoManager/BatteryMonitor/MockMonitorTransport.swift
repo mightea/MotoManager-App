@@ -24,6 +24,8 @@ final class MockMonitorTransport: MonitorTransport {
     // Knobs for tests.
     /// `false` behaves like today's firmware: log only, no configuration service.
     var hasConfigurationService = true
+    /// `false` behaves like a firmware with settings but without the name characteristic.
+    var hasNameCharacteristic = true
     /// The board refuses protected access until the phone is bonded.
     var requiresPairing = false
     /// Bytes per notification; small values cut lines apart.
@@ -33,6 +35,11 @@ final class MockMonitorTransport: MonitorTransport {
 
     private(set) var storedSettings = MonitorSettings.defaults.encoded()
     private(set) var settingsWereDiscarded = false
+    /// `nil`: the board uses its default name.
+    private(set) var storedName: String?
+    static let defaultName = "moto-monitor 4D4F"
+    /// What the board advertises.
+    var name: String { storedName ?? Self.defaultName }
     private var startedAt = Date()
     private var ride: Task<Void, Never>?
     private var sequence = 0
@@ -191,6 +198,9 @@ final class MockMonitorTransport: MonitorTransport {
         case .deviceInfo: return deviceInfo()
         case .settings: return storedSettings
         case .command: throw MonitorError.other("Nicht lesbar.")
+        case .name:
+            guard hasNameCharacteristic else { throw MonitorError.nameUnavailable }
+            return Data(name.utf8)
         }
     }
 
@@ -214,6 +224,14 @@ final class MockMonitorTransport: MonitorTransport {
             }
             storedSettings = MonitorSettings.defaults.encoded()
             settingsWereDiscarded = false
+        case .name:
+            guard hasNameCharacteristic else { throw MonitorError.nameUnavailable }
+            guard data.count <= MonitorDeviceName.maxLength else { throw MonitorError.rejected(.invalidLength) }
+            guard let text = String(data: data, encoding: .utf8),
+                  !data.contains(where: { $0 < 0x20 || $0 == 0x7F }) else {
+                throw MonitorError.rejected(.outOfRange)
+            }
+            storedName = text.isEmpty ? nil : text
         }
     }
 

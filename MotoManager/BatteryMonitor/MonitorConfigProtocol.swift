@@ -16,19 +16,21 @@ nonisolated enum MonitorUUID {
     static let deviceInfo = "56490002-50B3-4DA8-88E5-C850F346BCE1"
     static let settings = "56490003-50B3-4DA8-88E5-C850F346BCE1"
     static let command = "56490004-50B3-4DA8-88E5-C850F346BCE1"
+    static let name = "56490005-50B3-4DA8-88E5-C850F346BCE1"
 
     /// BTHome service data in the advertisement.
     static let btHome = "FCD2"
 }
 
 nonisolated enum MonitorConfigCharacteristic: String, CaseIterable, Sendable {
-    case deviceInfo, settings, command
+    case deviceInfo, settings, command, name
 
     var uuid: String {
         switch self {
         case .deviceInfo: MonitorUUID.deviceInfo
         case .settings: MonitorUUID.settings
         case .command: MonitorUUID.command
+        case .name: MonitorUUID.name
         }
     }
 }
@@ -60,6 +62,62 @@ nonisolated enum MonitorCodecError: Error, Equatable {
     case wrongLength(expected: Int, actual: Int)
     case unsupportedSettingsVersion(Int)
     case unsupportedProtocolVersion(Int)
+}
+
+// MARK: - Name
+
+/// The board's own name: what it advertises, so that several boards in range
+/// can be told apart before they are linked to a bike.
+nonisolated enum MonitorDeviceName {
+    /// UTF-8 bytes, not characters.
+    static let maxLength = 20
+    /// What an unnamed board is called, followed by four hex digits.
+    static let defaultPrefix = "moto-monitor"
+
+    /// As it is sent: without spaces around it.
+    static func normalized(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Why a name cannot be written, or `nil`. An empty name is fine: it
+    /// gives the board its default name back.
+    static func issue(_ text: String) -> String? {
+        let name = normalized(text)
+        if name.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return "Der Name darf keine Steuerzeichen enthalten."
+        }
+        let length = name.utf8.count
+        if length > maxLength {
+            return "Zu lang: \(length) von höchstens \(maxLength) Bytes (Umlaute und Emoji zählen mehrfach)."
+        }
+        return nil
+    }
+
+    static func encoded(_ text: String) -> Data { Data(normalized(text).utf8) }
+
+    static func decode(_ data: Data) -> String? {
+        String(data: data.prefix { $0 != 0 }, encoding: .utf8)
+    }
+
+    /// A name for a bike that fits: cut at a character boundary.
+    static func suggestion(from text: String) -> String {
+        var name = normalized(text.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }
+            .reduce(into: "") { $0.unicodeScalars.append($1) })
+        while name.utf8.count > maxLength { name.removeLast() }
+        return normalized(name)
+    }
+}
+
+/// What tells a moto-monitor apart from other Bluetooth devices while scanning.
+nonisolated enum MonitorAdvertising {
+    /// Manufacturer data in the scan response: company id 0xFFFF, then "MM".
+    /// It stays when the board is renamed.
+    static let marker = Data([0xFF, 0xFF, 0x4D, 0x4D])
+
+    static func isMonitor(name: String?, manufacturerData: Data?) -> Bool {
+        if let manufacturerData, manufacturerData.starts(with: marker) { return true }
+        return name?.lowercased().hasPrefix(MonitorDeviceName.defaultPrefix) ?? false
+    }
 }
 
 // MARK: - Settings

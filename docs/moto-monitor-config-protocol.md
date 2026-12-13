@@ -6,7 +6,7 @@ and tests it against a mock device that behaves as described here
 (`MockMonitorTransport.swift`). Change this file and the app together.
 
 It covers the settings listed in the moto-monitor `PLAN.md` §4 ("Configuration and diagnostics
-over Bluetooth"): one custom GATT service with three characteristics. Diagnostics stay on the
+over Bluetooth"): one custom GATT service with four characteristics. Diagnostics stay on the
 Nordic UART Service text log for now and are not part of this document.
 
 ## Design
@@ -30,9 +30,11 @@ Nordic UART Service text log for now and are not part of this document.
 | Device info | `56490002-50B3-4DA8-88E5-C850F346BCE1` | read | 20 |
 | Settings | `56490003-50B3-4DA8-88E5-C850F346BCE1` | read, write (with response) | 32 |
 | Command | `56490004-50B3-4DA8-88E5-C850F346BCE1` | write (with response) | 1 |
+| Name | `56490005-50B3-4DA8-88E5-C850F346BCE1` | read, write (with response) | 0 – 20 |
 
-The service UUID does not need to be advertised: the app finds the board by its name or its BTHome
-service data, connects, and discovers the service.
+The service UUID does not need to be advertised: the app finds the board by the marker in its
+scan response (see "Name"), by a name starting with `moto-monitor`, or by its BTHome service data,
+then connects and discovers the service.
 
 All multi-byte values are little-endian. Voltages are in millivolts at the battery.
 
@@ -133,6 +135,48 @@ and says so.
 Unknown values are rejected with ATT error `0x83`, a wrong length with `0x0D`.
 `0x02`–`0x0F` are reserved (candidates: delete bonds, reboot into the boot window).
 
+### Name (read / write, 0 – 20 bytes)
+
+Added 2026-12-13 so that several boards in range can be told apart before they are linked to a
+bike ("which of these is the BMW?"). It is its own characteristic and not part of the settings
+struct: a name is identity, not tuning, so the settings version and "reset to defaults" leave it
+alone.
+
+- **Value:** the name as UTF-8, no terminating NUL, at most 20 bytes (not characters: "ä" is 2).
+- **Default:** `moto-monitor XXXX`, where `XXXX` is four upper-case hex digits taken from the
+  board's identity (last two bytes of the Bluetooth identity address, or of the device id). Two
+  factory-fresh boards are therefore already distinguishable. 17 bytes.
+- **Read** returns the name in use (the default if none is stored).
+- **Write** rules, checked in this order; on failure nothing changes:
+
+| Check | ATT error |
+|---|---|
+| offset is 0 and length is at most 20 | `0x0D` |
+| valid UTF-8, no byte below `0x20`, no `0x7F` | `0x81` |
+| stored to flash | `0x82` |
+
+- **A write of length 0** deletes the stored name; the default is in use again.
+- The app trims leading and trailing spaces and never sends a name that is only spaces. The
+  firmware does not have to check this.
+- On success the board uses the name **at once** as GAP Device Name (0x2A00) and in the scan
+  response (`bt_set_name()` and `bt_le_adv_update_data()`), and it survives a reset. The app does
+  not wait for that: it stores the new name with the link itself.
+- "Reset to defaults" (command `0x01`) does **not** change the name.
+- Same security as the other characteristics (encrypted link on rev A).
+- A firmware without this characteristic is fine: the app then hides the name field.
+
+**Recognising a renamed board.** Today the app recognises a board by its name starting with
+`moto-monitor`. A renamed board ("BMW R 100") no longer does. So the scan response also carries a
+fixed marker that does not change:
+
+| AD type | Bytes | Meaning |
+|---|---|---|
+| `0xFF` Manufacturer Specific Data | `FF FF 4D 4D` | company id `0xFFFF` (reserved for tests), then ASCII "MM" |
+
+Scan response budget (31 bytes): name 2 + 20, marker 2 + 4 = 28. The advertisement itself (flags
+and BTHome service data) is unchanged. The app treats a device as a moto-monitor if the marker is
+present **or** the name starts with `moto-monitor`, and still lists other BTHome devices as before.
+
 ### Application error codes
 
 | Code | Meaning |
@@ -144,7 +188,7 @@ Unknown values are rejected with ATT error `0x83`, a wrong length with `0x0D`.
 
 ## Security (rev A)
 
-- All three characteristics need an encrypted link: `BT_GATT_PERM_READ_ENCRYPT` /
+- All four characteristics need an encrypted link: `BT_GATT_PERM_READ_ENCRYPT` /
   `BT_GATT_PERM_WRITE_ENCRYPT`. The same for the diagnostics characteristics (the NUS TX CCC).
 - Pairing: LE Secure Connections, "Just Works" (the board has no display or keys), with bonding,
   accepted only in the 60 s boot window.
@@ -208,5 +252,11 @@ read callback is `bt_gatt_attr_read()` on the live struct.
 6. **Bonds.** How many bonds, and is a "delete bonds" command wanted (reserved `0x02`)?
 7. **Device info.** Is the custom struct fine, or should firmware/hardware revision go into the
    standard Device Information Service (0x180A) instead?
-8. **Diagnostics.** When the binary diagnostics format replaces the text log, it can become
+8. **Name.** Is manufacturer data with the test company id `0xFFFF` acceptable as the marker, or
+   is there a better fixed marker (a 16-bit service UUID, the Appearance value)? Which bytes make
+   the default suffix: identity address or device id? Can the scan response be updated while a
+   phone is connected, or only at the next advertising restart? Should the standard GAP Device
+   Name characteristic (0x2A00) be writable as well, or stay read-only (proposed: read-only, so
+   that renaming needs the encrypted link)?
+9. **Diagnostics.** When the binary diagnostics format replaces the text log, it can become
    further characteristics of this service (live values, crank trace transfer, stored history).
