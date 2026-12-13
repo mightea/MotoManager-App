@@ -1,0 +1,212 @@
+# moto-monitor: configuration service (proposal, protocol version 1)
+
+Status: **proposal from the app side, 2026-12-13.** The firmware does not implement it yet.
+The app implements exactly this document (`MotoManager/BatteryMonitor/MonitorConfigProtocol.swift`)
+and tests it against a mock device that behaves as described here
+(`MockMonitorTransport.swift`). Change this file and the app together.
+
+It covers the settings listed in the moto-monitor `PLAN.md` §4 ("Configuration and diagnostics
+over Bluetooth"): one custom GATT service with three characteristics. Diagnostics stay on the
+Nordic UART Service text log for now and are not part of this document.
+
+## Design
+
+- **One packed struct per characteristic**, little-endian, fixed length. No TLV, no fragmentation
+  layer, no request/response state machine.
+- **Settings are read and written as a whole** (32 bytes). The firmware validates the complete
+  struct and stores all of it or nothing, so there is never a half-applied configuration. It maps to
+  one `settings_save_one()` of the same struct.
+- **Both chemistry profiles are always present**, so switching the chemistry never needs a second
+  write and the defaults for the other chemistry are not lost.
+- Ranges are fixed per settings version and listed here. The app checks them before writing; the
+  firmware checks them again and rejects the write (PLAN: "checks every value against a fixed range
+  and rejects the rest").
+
+## Service
+
+| | UUID | Properties | Length |
+|---|---|---|---|
+| Configuration service | `56490001-50B3-4DA8-88E5-C850F346BCE1` | | |
+| Device info | `56490002-50B3-4DA8-88E5-C850F346BCE1` | read | 20 |
+| Settings | `56490003-50B3-4DA8-88E5-C850F346BCE1` | read, write (with response) | 32 |
+| Command | `56490004-50B3-4DA8-88E5-C850F346BCE1` | write (with response) | 1 |
+
+The service UUID does not need to be advertised: the app finds the board by its name or its BTHome
+service data, connects, and discovers the service.
+
+All multi-byte values are little-endian. Voltages are in millivolts at the battery.
+
+### Device info (read, 20 bytes)
+
+| Offset | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 1 | `protocol_version` | 1. Raised when this table or the command set changes incompatibly |
+| 1 | 1 | `settings_version` | version of the settings struct the firmware uses (1) |
+| 2 | 1 | `fw_major` | firmware version |
+| 3 | 1 | `fw_minor` | |
+| 4 | 1 | `fw_patch` | |
+| 5 | 1 | `hw_revision` | 0 = DK with test board, 1 = rev A |
+| 6 | 4 | `fw_build` | u32, first 4 bytes of the git commit hash (0 if unknown) |
+| 10 | 4 | `reset_reason` | u32, the Zephyr `hwinfo_get_reset_cause()` bit mask of the last reset |
+| 14 | 4 | `uptime_s` | u32, seconds since boot |
+| 18 | 1 | `chemistry_active` | 1 = lead-acid/AGM, 2 = LiFePO4: what the firmware uses now |
+| 19 | 1 | `flags` | bit 0: JP1 closed (LiFePO4 jumper). bit 1: stored settings were discarded at boot (version mismatch or failed validation) and defaults are active. Other bits 0 |
+
+A reader must accept a longer value and ignore the extra bytes, so fields can be appended without
+a new protocol version. The app shows `reset_reason` bits it knows (Zephyr `RESET_PIN` = bit 0,
+`RESET_SOFTWARE` 1, `RESET_BROWNOUT` 2, `RESET_POR` 3, `RESET_WATCHDOG` 4, `RESET_DEBUG` 5) and the
+raw value.
+
+### Settings (read / write, 32 bytes)
+
+| Offset | Size | Type | Field | Unit | Default | Range |
+|---|---|---|---|---|---|---|
+| 0 | 1 | u8 | `settings_version` | | 1 | must be 1 |
+| 1 | 1 | u8 | `chemistry` | | 0 | 0 = follow JP1, 1 = lead-acid/AGM, 2 = LiFePO4 |
+| 2 | 2 | u16 | `ripple_threshold_mv` | mV peak-to-peak | 100 (to be measured) | 10 – 2000 |
+| 4 | 1 | u8 | `running_on_readings` | readings | 2 | 1 – 10 |
+| 5 | 1 | u8 | `running_off_readings` | readings | 3 | 1 – 10 |
+| 6 | 2 | u16 | `crank_trigger_drop_mv` | mV | 1000 | 300 – 3000 |
+| 8 | 2 | u16 | `crank_min_duration_ms` | ms | 200 | 50 – 1000 |
+| 10 | 2 | u16 | `parked_adv_interval_s` | s | 30 | 10 – 600 |
+| 12 | 1 | i8 | `tx_power_dbm` | dBm | 0 | −20 – +8 |
+| 13 | 1 | u8 | `reserved` | | 0 | must be 0 |
+| 14 | 2 | u16 | `gain_correction` | × 0.0001 | 10000 (= 1.0000) | 9500 – 10500 |
+| 16 | 8 | | lead-acid profile | | | |
+| 24 | 8 | | LiFePO4 profile | | | |
+
+Profile (8 bytes), used while that chemistry is active:
+
+| Offset | Size | Type | Field | Unit | Default lead-acid | Default LiFePO4 | Range |
+|---|---|---|---|---|---|---|---|
+| 0 | 2 | u16 | `charge_ok_mv` | mV | 13800 | 13800 | 12500 – 14800 |
+| 2 | 2 | u16 | `overvoltage_mv` | mV | 15000 | 14600 | 14000 – 16000 |
+| 4 | 2 | u16 | `crank_good_mv` | mV | 10000 | 10000 (placeholder) | 6000 – 12500 |
+| 6 | 2 | u16 | `crank_replace_mv` | mV | 9600 | 9600 (placeholder) | 6000 – 12500 |
+
+Cross-field rules, per profile: `charge_ok_mv < overvoltage_mv` and
+`crank_replace_mv <= crank_good_mv`.
+
+Meaning:
+- `ripple_threshold_mv`: alternator ripple on VSENSE above which a reading counts as "engine
+  running". `running_on_readings` consecutive readings above it switch Running on,
+  `running_off_readings` consecutive readings below it switch it off.
+- `crank_trigger_drop_mv`: drop below the last reading that starts a crank capture.
+  `crank_min_duration_ms`: a capture only counts as a crank if the voltage stays down this long.
+- Crank rating: minimum ≥ `crank_good_mv` good, below `crank_replace_mv` replace, between weak.
+- Charging: running and voltage ≥ `charge_ok_mv`. Above `overvoltage_mv`: safety flag.
+- `tx_power_dbm`: the firmware uses the nearest power the radio supports that is not above the
+  value.
+- `gain_correction`: the battery voltage is multiplied by `gain_correction / 10000`.
+
+**Read** returns the values in use (defaults if nothing is stored).
+
+**Write** rules, checked in this order; on failure nothing changes:
+
+| Check | ATT error |
+|---|---|
+| offset is 0 and length is exactly 32 | `0x0D` Invalid Attribute Value Length (`BT_ATT_ERR_INVALID_ATTRIBUTE_LEN`) |
+| `settings_version` equals the firmware's | `0x80` |
+| every field in range, `reserved` is 0, cross-field rules hold | `0x81` |
+| stored to flash | `0x82` if `settings_save_one()` fails |
+
+On success the values apply from the next measurement on (advertising interval and TX power from
+the next advertising restart) and survive a reset. Writes are with response only, so the app
+always learns the result.
+
+32 bytes need an ATT MTU of at least 35. iOS and Android negotiate a larger MTU right after
+connecting (the test firmware already sets `CONFIG_BT_L2CAP_TX_MTU=247`), so prepared (long)
+writes are not needed and may be left unsupported.
+
+**Settings version.** The firmware stores the struct together with its version. At boot, a stored
+struct with another version, another length or a value out of range is discarded: defaults apply
+and bit 1 of the device info `flags` is set until the next successful write or reset command.
+When the layout changes, the version is raised; the app refuses to edit a version it does not know
+and says so.
+
+### Command (write, 1 byte)
+
+| Value | Command | Effect |
+|---|---|---|
+| `0x01` | reset to defaults | deletes the stored settings; defaults are active at once. The app reads Settings again afterwards |
+
+Unknown values are rejected with ATT error `0x83`, a wrong length with `0x0D`.
+`0x02`–`0x0F` are reserved (candidates: delete bonds, reboot into the boot window).
+
+### Application error codes
+
+| Code | Meaning |
+|---|---|
+| `0x80` | settings version not supported |
+| `0x81` | value out of range |
+| `0x82` | could not store |
+| `0x83` | unknown command |
+
+## Security (rev A)
+
+- All three characteristics need an encrypted link: `BT_GATT_PERM_READ_ENCRYPT` /
+  `BT_GATT_PERM_WRITE_ENCRYPT`. The same for the diagnostics characteristics (the NUS TX CCC).
+- Pairing: LE Secure Connections, "Just Works" (the board has no display or keys), with bonding,
+  accepted only in the 60 s boot window.
+- iOS has no API to start pairing. It pairs when the first protected read, write or subscription
+  is answered with `0x0F` Insufficient Encryption or `0x05` Insufficient Authentication, and then
+  repeats the request by itself. So the firmware only has to set the permissions; the app reads
+  Device info right after connecting to trigger it.
+- Outside the boot window an unbonded phone gets that error and no pairing. The app then tells the
+  user to pull the fuse and connect within 60 s.
+- If the board has deleted the bond but the phone still has it, iOS reports "peer removed pairing
+  information"; the user must remove the device in the iOS Bluetooth settings and pair again. The
+  app explains this.
+- The DK test firmware may expose the service without encryption; the app works either way.
+
+## Zephyr notes
+
+```c
+struct mm_profile {
+	uint16_t charge_ok_mv;
+	uint16_t overvoltage_mv;
+	uint16_t crank_good_mv;
+	uint16_t crank_replace_mv;
+} __packed;
+
+struct mm_settings {
+	uint8_t  version;              /* MM_SETTINGS_VERSION = 1 */
+	uint8_t  chemistry;            /* 0 JP1, 1 lead-acid, 2 LiFePO4 */
+	uint16_t ripple_threshold_mv;
+	uint8_t  running_on_readings;
+	uint8_t  running_off_readings;
+	uint16_t crank_trigger_drop_mv;
+	uint16_t crank_min_duration_ms;
+	uint16_t parked_adv_interval_s;
+	int8_t   tx_power_dbm;
+	uint8_t  reserved;
+	uint16_t gain_correction;
+	struct mm_profile lead_acid;
+	struct mm_profile lifepo4;
+} __packed;
+BUILD_ASSERT(sizeof(struct mm_settings) == 32);
+```
+
+The nRF54L15 is little-endian, so the struct is the wire format: the write callback copies the
+buffer into a temporary struct, runs one `mm_settings_valid()` over a table of
+`{offset, size, min, max}`, then assigns it and calls `settings_save_one("mm/cfg", ...)`. The
+read callback is `bt_gatt_attr_read()` on the live struct.
+
+## Open questions for the firmware side
+
+1. **Running detection.** The test firmware uses voltage levels (`run_on` / `run_off` per
+   chemistry); the plan is alternator ripple. This proposal only carries the ripple threshold. Is
+   peak-to-peak in mV the right quantity (or RMS), and what is a sensible default and range once
+   ripple has been measured on a bike? Should the voltage levels stay configurable as a fallback?
+2. **Crank rating.** Should "skip the first ~50 ms" (inrush) and the ~4 V "lost connection" floor
+   be settings too? Are the LiFePO4 crank thresholds wanted at all (no rating yet)?
+3. **Parked advertising interval.** Default 30 s or 60 s (PLAN §7)? Is 10 – 600 s the right range?
+4. **TX power.** Which steps does the firmware accept on the nRF54L15, and is rounding down
+   acceptable, or should unsupported values be rejected?
+5. **Charging.** PLAN names "< 13.3 V not charging" and "13.8 – 14.6 V OK"; the test firmware has
+   one `charge_ok` level. One threshold (as here) or two?
+6. **Bonds.** How many bonds, and is a "delete bonds" command wanted (reserved `0x02`)?
+7. **Device info.** Is the custom struct fine, or should firmware/hardware revision go into the
+   standard Device Information Service (0x180A) instead?
+8. **Diagnostics.** When the binary diagnostics format replaces the text log, it can become
+   further characteristics of this service (live values, crank trace transfer, stored history).
