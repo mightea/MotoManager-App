@@ -7,14 +7,35 @@ import Foundation
 // measurement line with missing or unknown parts still yields what it has.
 
 nonisolated enum MonitorChemistry: String, Equatable, Sendable {
+    /// Flooded lead-acid.
     case leadAcid
     case lifepo4
+    /// AGM, also pure-lead TPPL.
+    case agm
+
+    /// In the order of the wire values.
+    static let all: [MonitorChemistry] = [.leadAcid, .lifepo4, .agm]
 
     var label: String {
         switch self {
-        case .leadAcid: "Blei/AGM"
+        case .leadAcid: "Blei-Säure"
         case .lifepo4: "LiFePO4"
+        case .agm: "AGM"
         }
+    }
+
+    /// The battery type byte of the configuration protocol.
+    var wireValue: Int {
+        switch self {
+        case .leadAcid: 1
+        case .lifepo4: 2
+        case .agm: 3
+        }
+    }
+
+    init?(wireValue: Int) {
+        guard let match = Self.all.first(where: { $0.wireValue == wireValue }) else { return nil }
+        self = match
     }
 }
 
@@ -140,7 +161,7 @@ nonisolated enum MonitorLogParser {
 
         // The crank minimum comes last and also reads "… V": take it out first.
         var body = Substring(rest)
-        if let crank = rest.firstMatch(of: #/crank min\s+(?:(\d+(?:\.\d+)?)\s*V|-)/#) {
+        if let crank = rest.firstMatch(of: #/crank(?: min)?\s+(?:(\d+(?:\.\d+)?)\s*V|-)/#) {
             result.crankMinimum = crank.1.flatMap { Double($0) }
             body = rest[..<crank.range.lowerBound]
         }
@@ -148,6 +169,8 @@ nonisolated enum MonitorLogParser {
         if let match = body.firstMatch(of: #/VREF\s+(\d+)\s*mV/#) { result.referenceMillivolts = Int(match.1) }
         if body.contains("LiFePO4") {
             result.chemistry = .lifepo4
+        } else if body.contains(#/\bAGM\b/#) {
+            result.chemistry = .agm
         } else if body.contains("lead-acid") {
             result.chemistry = .leadAcid
         }

@@ -152,7 +152,7 @@ struct MonitorConfigClient {
         switch error as? MonitorCodecError {
         case .wrongLength(let expected, let actual): .unreadable("\(actual) statt \(expected) Bytes")
         case .unsupportedSettingsVersion(let version): .unreadable("Einstellungsversion \(version)")
-        case .unsupportedProtocolVersion(let version): .unreadable("Protokollversion \(version)")
+        case .unsupportedProtocolVersion(let version): .unreadable("Protokollversion \(version), diese App erwartet \(MonitorDeviceInfo.protocolVersion)")
         case nil: .unreadable(error.localizedDescription)
         }
     }

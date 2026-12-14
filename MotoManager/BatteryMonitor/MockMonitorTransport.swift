@@ -115,8 +115,18 @@ final class MockMonitorTransport: MonitorTransport {
         let flags = (running ? "RUNNING" : "parked") + (charging ? " charging" : "") + (low ? " LOW" : "")
             + (cold ? " COLD" : "") + (overvoltage ? " OVERVOLTAGE" : "")
         emitLine("#\(String(format: "%3d", sequence))  \(Self.volts(millivolts, width: 2)) V "
-            + "(raw \(Self.volts(raw, width: 2)), VREF 1253 mV)  lead-acid SoC \(String(format: "%3d", soc)) %  "
-            + "die \(temperature) C  \(flags)  crank min \(crank)")
+            + "(raw \(Self.volts(raw, width: 2)), VREF 1253 mV)  ripple \(String(format: "%3d", running ? 212 : 8)) mV  "
+            + "\(batteryName) SoC \(String(format: "%3d", soc)) %  "
+            + "die \(temperature) C  \(flags)  crank \(crank)")
+    }
+
+    /// The selected battery type as the firmware's log names it.
+    private var batteryName: String {
+        switch (try? MonitorSettings(decoding: storedSettings))?.chemistry {
+        case MonitorChemistry.lifepo4.wireValue: "LiFePO4"
+        case MonitorChemistry.agm.wireValue: "AGM"
+        default: "lead-acid"
+        }
     }
 
     /// A complete crank capture: 10 samples before the trigger, one every
@@ -242,7 +252,7 @@ final class MockMonitorTransport: MonitorTransport {
     }
 
     private func deviceInfo() -> Data {
-        let chemistry = (try? MonitorSettings(decoding: storedSettings))?.chemistry ?? 0
+        let chemistry = (try? MonitorSettings(decoding: storedSettings))?.chemistry ?? MonitorChemistry.leadAcid.wireValue
         var writer = ByteWriter()
         writer.u8(MonitorDeviceInfo.protocolVersion)
         writer.u8(MonitorSettings.version)
@@ -251,7 +261,7 @@ final class MockMonitorTransport: MonitorTransport {
         writer.u32(0x203F_5BD0)
         writer.u32(1 << 3)                              // power-on reset
         writer.u32(UInt32(max(0, Date().timeIntervalSince(startedAt))) + 75)
-        writer.u8(chemistry == MonitorChemistrySetting.lifepo4.rawValue ? 2 : 1)
+        writer.u8(chemistry)
         writer.u8(settingsWereDiscarded ? 0x02 : 0x00)
         return writer.data
     }

@@ -1,9 +1,23 @@
-# moto-monitor: configuration service (proposal, protocol version 1)
+# moto-monitor: configuration service (protocol version 2)
 
-Status: **proposal from the app side, 2026-12-13.** The firmware does not implement it yet.
-The app implements exactly this document (`MotoManager/BatteryMonitor/MonitorConfigProtocol.swift`)
-and tests it against a mock device that behaves as described here
-(`MockMonitorTransport.swift`). Change this file and the app together.
+Status: **implemented by the firmware since 2026-12-13** (`firmware/src/config.c` in the
+moto-monitor repository; byte table also in its `firmware/README.md`, "Configuration over
+Bluetooth"). Flashed on the DK, not yet exercised from a phone. The app implements exactly this
+document (`MotoManager/BatteryMonitor/MonitorConfigProtocol.swift`) and tests it against a mock
+device that behaves as described here (`MockMonitorTransport.swift`). Change this file, the app
+and the firmware together.
+
+**Protocol 2 replaces protocol 1** (the app's first proposal). The hardware dropped the chemistry
+jumper JP1 and AGM was added:
+
+- `chemistry` (settings offset 1) is the **battery type**: 1 = flooded lead-acid (default),
+  2 = LiFePO4, 3 = AGM. 0 ("follow JP1") no longer exists and is rejected.
+- A third profile for **AGM** at offset 32: the settings are **40 bytes**, settings version 2.
+- Device info: `protocol_version` 2, `settings_version` 2, `chemistry_active` 1/2/3, `flags`
+  bit 0 (JP1) always 0.
+
+No protocol 1 board was ever deployed, so the app does not read protocol 1: it reports the version
+it found and asks for a firmware update.
 
 It covers the settings listed in the moto-monitor `PLAN.md` §4 ("Configuration and diagnostics
 over Bluetooth"): one custom GATT service with four characteristics. Diagnostics stay on the
@@ -13,11 +27,11 @@ Nordic UART Service text log for now and are not part of this document.
 
 - **One packed struct per characteristic**, little-endian, fixed length. No TLV, no fragmentation
   layer, no request/response state machine.
-- **Settings are read and written as a whole** (32 bytes). The firmware validates the complete
+- **Settings are read and written as a whole** (40 bytes). The firmware validates the complete
   struct and stores all of it or nothing, so there is never a half-applied configuration. It maps to
   one `settings_save_one()` of the same struct.
-- **Both chemistry profiles are always present**, so switching the chemistry never needs a second
-  write and the defaults for the other chemistry are not lost.
+- **All three battery profiles are always present**, so switching the battery type never needs a
+  second write and the values of the other types are not lost.
 - Ranges are fixed per settings version and listed here. The app checks them before writing; the
   firmware checks them again and rejects the write (PLAN: "checks every value against a fixed range
   and rejects the rest").
@@ -28,7 +42,7 @@ Nordic UART Service text log for now and are not part of this document.
 |---|---|---|---|
 | Configuration service | `56490001-50B3-4DA8-88E5-C850F346BCE1` | | |
 | Device info | `56490002-50B3-4DA8-88E5-C850F346BCE1` | read | 20 |
-| Settings | `56490003-50B3-4DA8-88E5-C850F346BCE1` | read, write (with response) | 32 |
+| Settings | `56490003-50B3-4DA8-88E5-C850F346BCE1` | read, write (with response) | 40 |
 | Command | `56490004-50B3-4DA8-88E5-C850F346BCE1` | write (with response) | 1 |
 | Name | `56490005-50B3-4DA8-88E5-C850F346BCE1` | read, write (with response) | 0 – 20 |
 
@@ -42,8 +56,8 @@ All multi-byte values are little-endian. Voltages are in millivolts at the batte
 
 | Offset | Size | Field | Meaning |
 |---|---|---|---|
-| 0 | 1 | `protocol_version` | 1. Raised when this table or the command set changes incompatibly |
-| 1 | 1 | `settings_version` | version of the settings struct the firmware uses (1) |
+| 0 | 1 | `protocol_version` | 2. Raised when this table or the command set changes incompatibly |
+| 1 | 1 | `settings_version` | version of the settings struct the firmware uses (2) |
 | 2 | 1 | `fw_major` | firmware version |
 | 3 | 1 | `fw_minor` | |
 | 4 | 1 | `fw_patch` | |
@@ -51,20 +65,20 @@ All multi-byte values are little-endian. Voltages are in millivolts at the batte
 | 6 | 4 | `fw_build` | u32, first 4 bytes of the git commit hash (0 if unknown) |
 | 10 | 4 | `reset_reason` | u32, the Zephyr `hwinfo_get_reset_cause()` bit mask of the last reset |
 | 14 | 4 | `uptime_s` | u32, seconds since boot |
-| 18 | 1 | `chemistry_active` | 1 = lead-acid/AGM, 2 = LiFePO4: what the firmware uses now |
-| 19 | 1 | `flags` | bit 0: JP1 closed (LiFePO4 jumper). bit 1: stored settings were discarded at boot (version mismatch or failed validation) and defaults are active. Other bits 0 |
+| 18 | 1 | `chemistry_active` | 1 = flooded lead-acid, 2 = LiFePO4, 3 = AGM: what the firmware uses now |
+| 19 | 1 | `flags` | bit 0: always 0 (was the JP1 jumper in protocol 1). bit 1: stored settings were discarded at boot (version mismatch or failed validation) and defaults are active. Other bits 0 |
 
 A reader must accept a longer value and ignore the extra bytes, so fields can be appended without
 a new protocol version. The app shows `reset_reason` bits it knows (Zephyr `RESET_PIN` = bit 0,
 `RESET_SOFTWARE` 1, `RESET_BROWNOUT` 2, `RESET_POR` 3, `RESET_WATCHDOG` 4, `RESET_DEBUG` 5) and the
 raw value.
 
-### Settings (read / write, 32 bytes)
+### Settings (read / write, 40 bytes)
 
 | Offset | Size | Type | Field | Unit | Default | Range |
 |---|---|---|---|---|---|---|
-| 0 | 1 | u8 | `settings_version` | | 1 | must be 1 |
-| 1 | 1 | u8 | `chemistry` | | 0 | 0 = follow JP1, 1 = lead-acid/AGM, 2 = LiFePO4 |
+| 0 | 1 | u8 | `settings_version` | | 2 | must be 2 |
+| 1 | 1 | u8 | `chemistry` (battery type) | | 1 | 1 = flooded lead-acid, 2 = LiFePO4, 3 = AGM (also pure-lead TPPL) |
 | 2 | 2 | u16 | `ripple_threshold_mv` | mV peak-to-peak | 100 (to be measured) | 10 – 2000 |
 | 4 | 1 | u8 | `running_on_readings` | readings | 2 | 1 – 10 |
 | 5 | 1 | u8 | `running_off_readings` | readings | 3 | 1 – 10 |
@@ -74,19 +88,20 @@ raw value.
 | 12 | 1 | i8 | `tx_power_dbm` | dBm | 0 | −20 – +8 |
 | 13 | 1 | u8 | `reserved` | | 0 | must be 0 |
 | 14 | 2 | u16 | `gain_correction` | × 0.0001 | 10000 (= 1.0000) | 9500 – 10500 |
-| 16 | 8 | | lead-acid profile | | | |
+| 16 | 8 | | flooded lead-acid profile | | | |
 | 24 | 8 | | LiFePO4 profile | | | |
+| 32 | 8 | | AGM profile | | | |
 
-Profile (8 bytes), used while that chemistry is active:
+Profile (8 bytes), used while that battery type is selected:
 
-| Offset | Size | Type | Field | Unit | Default lead-acid | Default LiFePO4 | Range |
-|---|---|---|---|---|---|---|---|
-| 0 | 2 | u16 | `charge_ok_mv` | mV | 13800 | 13800 | 12500 – 14800 |
-| 2 | 2 | u16 | `overvoltage_mv` | mV | 15000 | 14600 | 14000 – 16000 |
-| 4 | 2 | u16 | `crank_good_mv` | mV | 10000 | 10000 (placeholder) | 6000 – 12500 |
-| 6 | 2 | u16 | `crank_replace_mv` | mV | 9600 | 9600 (placeholder) | 6000 – 12500 |
+| Offset | Size | Type | Field | Unit | Default lead-acid | Default LiFePO4 | Default AGM | Range |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 2 | u16 | `charge_ok_mv` | mV | 13800 | 13800 | 14100 | 12500 – 14800 |
+| 2 | 2 | u16 | `overvoltage_mv` | mV | 15000 | 14600 | 15000 | 14000 – 16000 |
+| 4 | 2 | u16 | `crank_good_mv` | mV | 10000 | 10000 (placeholder) | 10000 | 6000 – 12500 |
+| 6 | 2 | u16 | `crank_replace_mv` | mV | 9600 | 9600 (placeholder) | 9600 | 6000 – 12500 |
 
-Cross-field rules, per profile: `charge_ok_mv < overvoltage_mv` and
+Cross-field rules, for each of the three profiles: `charge_ok_mv < overvoltage_mv` and
 `crank_replace_mv <= crank_good_mv`.
 
 Meaning:
@@ -107,16 +122,16 @@ Meaning:
 
 | Check | ATT error |
 |---|---|
-| offset is 0 and length is exactly 32 | `0x0D` Invalid Attribute Value Length (`BT_ATT_ERR_INVALID_ATTRIBUTE_LEN`) |
+| offset is 0 and length is exactly 40 | `0x0D` Invalid Attribute Value Length (`BT_ATT_ERR_INVALID_ATTRIBUTE_LEN`) |
 | `settings_version` equals the firmware's | `0x80` |
-| every field in range, `reserved` is 0, cross-field rules hold | `0x81` |
+| battery type is 1, 2 or 3, every field in range, `reserved` is 0, cross-field rules hold | `0x81` |
 | stored to flash | `0x82` if `settings_save_one()` fails |
 
-On success the values apply from the next measurement on (advertising interval and TX power from
-the next advertising restart) and survive a reset. Writes are with response only, so the app
+On success the values apply from the next measurement on (advertising interval and TX power at
+once) and survive a reset. Writes are with response only, so the app
 always learns the result.
 
-32 bytes need an ATT MTU of at least 35. iOS and Android negotiate a larger MTU right after
+40 bytes need an ATT MTU of at least 43. iOS and Android negotiate a larger MTU right after
 connecting (the test firmware already sets `CONFIG_BT_L2CAP_TX_MTU=247`), so prepared (long)
 writes are not needed and may be left unsupported.
 
@@ -189,6 +204,11 @@ present **or** the name starts with `moto-monitor`, and still lists other BTHome
 
 ## Security (rev A)
 
+**The DK test firmware uses no encryption and no pairing:** anyone in range can change the
+settings while the board is connectable. It is connectable only for 60 s after power-up and while
+the engine runs; parked, it advertises every 30 s and cannot be connected to. What follows is the
+plan for rev A.
+
 - All four characteristics need an encrypted link: `BT_GATT_PERM_READ_ENCRYPT` /
   `BT_GATT_PERM_WRITE_ENCRYPT`. The same for the diagnostics characteristics (the NUS TX CCC).
 - Pairing: LE Secure Connections, "Just Works" (the board has no display or keys), with bonding,
@@ -215,8 +235,8 @@ struct mm_profile {
 } __packed;
 
 struct mm_settings {
-	uint8_t  version;              /* MM_SETTINGS_VERSION = 1 */
-	uint8_t  chemistry;            /* 0 JP1, 1 lead-acid, 2 LiFePO4 */
+	uint8_t  version;              /* MM_SETTINGS_VERSION = 2 */
+	uint8_t  battery;              /* 1 lead-acid, 2 LiFePO4, 3 AGM */
 	uint16_t ripple_threshold_mv;
 	uint8_t  running_on_readings;
 	uint8_t  running_off_readings;
@@ -228,8 +248,9 @@ struct mm_settings {
 	uint16_t gain_correction;
 	struct mm_profile lead_acid;
 	struct mm_profile lifepo4;
+	struct mm_profile agm;
 } __packed;
-BUILD_ASSERT(sizeof(struct mm_settings) == 32);
+BUILD_ASSERT(sizeof(struct mm_settings) == 40);
 ```
 
 The nRF54L15 is little-endian, so the struct is the wire format: the write callback copies the

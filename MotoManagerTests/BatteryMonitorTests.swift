@@ -47,6 +47,23 @@ struct MonitorLogParserTests {
         #expect(m.crankMinimum == nil)
     }
 
+    /// The line of the protocol 2 firmware: ripple added, AGM, "crank" without "min".
+    @Test func parsesTheMeasurementLineOfTheConfigurableFirmware() throws {
+        let line = MonitorLogParser.parse(
+            "[00:02:10.000,000] <inf> moto: # 65  14.310 V (raw 14.344, VREF 1253 mV)  ripple 212 mV  AGM SoC  97 %  "
+                + "die 21.25 C  RUNNING charging  crank 10.120 V")
+        guard case .measurement(let m) = line.content else {
+            Issue.record("not a measurement")
+            return
+        }
+        #expect(m.voltage == 14.31)
+        #expect(m.chemistry == .agm)
+        #expect(m.stateOfCharge == 97)
+        #expect(m.temperature == 21.25)
+        #expect(m.isRunning == true && m.isCharging)
+        #expect(m.crankMinimum == 10.12)
+    }
+
     /// The format will change: a line with only the essentials still counts,
     /// and unknown additions do no harm.
     @Test func toleratesAReducedOrExtendedMeasurementLine() {
@@ -173,8 +190,8 @@ struct CrankTraceAssemblerTests {
 struct MonitorConfigCodecTests {
     /// The defaults, byte for byte as the protocol document lays them out.
     private let defaultBytes: [UInt8] = [
-        0x01,             // settings_version
-        0x00,             // chemistry: follow JP1
+        0x02,             // settings_version
+        0x01,             // battery type: flooded lead-acid
         0x64, 0x00,       // ripple_threshold_mv 100
         0x02, 0x03,       // running on / off readings
         0xE8, 0x03,       // crank_trigger_drop_mv 1000
@@ -185,6 +202,7 @@ struct MonitorConfigCodecTests {
         0x10, 0x27,       // gain_correction 10000
         0xE8, 0x35, 0x98, 0x3A, 0x10, 0x27, 0x80, 0x25, // lead-acid 13800 15000 10000 9600
         0xE8, 0x35, 0x08, 0x39, 0x10, 0x27, 0x80, 0x25, // LiFePO4   13800 14600 10000 9600
+        0x14, 0x37, 0x98, 0x3A, 0x10, 0x27, 0x80, 0x25, // AGM       14100 15000 10000 9600
     ]
 
     @Test func defaultsEncodeToTheDocumentedLayout() {
@@ -195,7 +213,8 @@ struct MonitorConfigCodecTests {
 
     @Test func decodingReversesEncoding() throws {
         var settings = MonitorSettings.defaults
-        settings.chemistry = MonitorChemistrySetting.lifepo4.rawValue
+        settings.chemistry = MonitorChemistry.agm.wireValue
+        settings.agm.chargeOk = 14_200
         settings.rippleThreshold = 250
         settings.txPower = -12
         settings.gainCorrection = 10_042
@@ -208,13 +227,17 @@ struct MonitorConfigCodecTests {
     }
 
     @Test func decodingRejectsWrongLengthAndVersion() {
-        #expect(throws: MonitorCodecError.wrongLength(expected: 32, actual: 31)) {
+        #expect(throws: MonitorCodecError.wrongLength(expected: 40, actual: 39)) {
             try MonitorSettings(decoding: Data(defaultBytes.dropLast()))
         }
         var other = defaultBytes
-        other[0] = 2
-        #expect(throws: MonitorCodecError.unsupportedSettingsVersion(2)) {
+        other[0] = 1
+        #expect(throws: MonitorCodecError.unsupportedSettingsVersion(1)) {
             try MonitorSettings(decoding: Data(other))
+        }
+        // A protocol 1 board (32 bytes) is not read.
+        #expect(throws: MonitorCodecError.wrongLength(expected: 40, actual: 32)) {
+            try MonitorSettings(decoding: Data(defaultBytes.prefix(32)))
         }
     }
 
@@ -244,18 +267,27 @@ struct MonitorConfigCodecTests {
         settings.leadAcid.chargeOk = 14_500
         settings.leadAcid.overvoltage = 14_500
         settings.lifepo4.crankReplace = 10_500
-        #expect(Set(settings.issues.map(\.field)) == ["leadAcid.chargeOk", "lifepo4.crankReplace"])
+        settings.agm.chargeOk = 15_000 // in range, but not below its overvoltage limit
+        #expect(Set(settings.issues.map(\.field)) == ["leadAcid.chargeOk", "lifepo4.crankReplace", "agm.chargeOk"])
 
-        settings = .defaults
-        settings.chemistry = 3
-        settings.reserved = 1
-        #expect(Set(settings.issues.map(\.field)) == ["chemistry", "reserved"])
+        // 0 was "follow JP1" in protocol 1 and is refused now.
+        for unknown in [0, 4] {
+            settings = .defaults
+            settings.chemistry = unknown
+            settings.reserved = 1
+            #expect(Set(settings.issues.map(\.field)) == ["chemistry", "reserved"])
+        }
+        for known in 1...3 {
+            settings = .defaults
+            settings.chemistry = known
+            #expect(settings.isValid)
+        }
     }
 
     @Test func fieldIdsAreUniqueAndCoverEveryNumber() {
         let ids = MonitorSettingsField.all.map(\.id)
         #expect(Set(ids).count == ids.count)
-        #expect(ids.count == 16)
+        #expect(ids.count == 20)
     }
 
     @Test func fieldsConvertBetweenTextAndRawValues() {
@@ -277,14 +309,14 @@ struct MonitorConfigCodecTests {
 
     @Test func decodesDeviceInfo() throws {
         var writer = ByteWriter()
-        writer.u8(1); writer.u8(1)
+        writer.u8(2); writer.u8(2)
         writer.u8(0); writer.u8(3); writer.u8(1)
         writer.u8(1)
         writer.u32(0x203F_5BD0)
         writer.u32(0b1_1000) // power-on + watchdog
         writer.u32(93_784)
-        writer.u8(2)
-        writer.u8(0x03)
+        writer.u8(3)
+        writer.u8(0x02)
         let info = try MonitorDeviceInfo(decoding: writer.data + Data([0xAA, 0xBB])) // appended fields are ignored
         #expect(info.firmwareVersion == "0.3.1")
         #expect(info.hardwareLabel == "Rev A")
@@ -292,16 +324,18 @@ struct MonitorConfigCodecTests {
         #expect(info.resetReasonLabel == "Einschalten, Watchdog")
         #expect(info.uptime == 93_784)
         #expect(info.uptimeLabel == "1 T 2 h")
-        #expect(info.activeChemistry == .lifepo4)
-        #expect(info.jumperClosed && info.settingsWereDiscarded)
+        #expect(info.activeChemistry == .agm)
+        #expect(info.settingsWereDiscarded)
 
         #expect(throws: MonitorCodecError.wrongLength(expected: 20, actual: 19)) {
             try MonitorDeviceInfo(decoding: writer.data.dropLast())
         }
-        var newer = writer.data
-        newer[0] = 2
-        #expect(throws: MonitorCodecError.unsupportedProtocolVersion(2)) {
-            try MonitorDeviceInfo(decoding: newer)
+        for other in [1, 3] { // the first proposal, and a future one
+            var data = writer.data
+            data[0] = UInt8(other)
+            #expect(throws: MonitorCodecError.unsupportedProtocolVersion(other)) {
+                try MonitorDeviceInfo(decoding: data)
+            }
         }
     }
 
@@ -337,12 +371,12 @@ struct MonitorConfigClientTests {
         #expect(info.activeChemistry == .leadAcid)
 
         var edited = MonitorSettings.defaults
-        edited.chemistry = MonitorChemistrySetting.lifepo4.rawValue
+        edited.chemistry = MonitorChemistry.agm.wireValue
         edited.crankTriggerDrop = 800
         try await client.save(edited)
         #expect(mock.storedSettings == edited.encoded())
         #expect(try await client.settings() == edited)
-        #expect(try await client.deviceInfo().activeChemistry == .lifepo4)
+        #expect(try await client.deviceInfo().activeChemistry == .agm)
 
         #expect(try await client.resetToDefaults() == .defaults)
         #expect(mock.storedSettings == MonitorSettings.defaults.encoded())
@@ -366,9 +400,14 @@ struct MonitorConfigClientTests {
             try await mock.write(valid.dropLast(), to: .settings)
         }
         var wrongVersion = valid
-        wrongVersion[0] = 2
+        wrongVersion[0] = 1
         await #expect(throws: MonitorError.rejected(.unsupportedVersion)) {
             try await mock.write(wrongVersion, to: .settings)
+        }
+        var followJumper = valid
+        followJumper[1] = 0 // battery type 0 was "follow JP1" in protocol 1
+        await #expect(throws: MonitorError.rejected(.outOfRange)) {
+            try await mock.write(followJumper, to: .settings)
         }
         var outOfRange = valid
         outOfRange[4] = 0 // running_on_readings below 1

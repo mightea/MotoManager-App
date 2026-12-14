@@ -122,13 +122,6 @@ nonisolated enum MonitorAdvertising {
 
 // MARK: - Settings
 
-nonisolated enum MonitorChemistrySetting: Int, CaseIterable, Sendable {
-    /// Follow the jumper JP1 on the board.
-    case automatic = 0
-    case leadAcid = 1
-    case lifepo4 = 2
-}
-
 /// Thresholds that depend on the battery chemistry. Voltages in millivolts.
 nonisolated struct MonitorProfile: Equatable, Sendable {
     var chargeOk: Int
@@ -138,16 +131,17 @@ nonisolated struct MonitorProfile: Equatable, Sendable {
 
     static let leadAcidDefaults = MonitorProfile(chargeOk: 13_800, overvoltage: 15_000, crankGood: 10_000, crankReplace: 9_600)
     static let lifepo4Defaults = MonitorProfile(chargeOk: 13_800, overvoltage: 14_600, crankGood: 10_000, crankReplace: 9_600)
+    static let agmDefaults = MonitorProfile(chargeOk: 14_100, overvoltage: 15_000, crankGood: 10_000, crankReplace: 9_600)
 }
 
-/// The 32-byte settings struct, version 1.
+/// The 40-byte settings struct, version 2.
 nonisolated struct MonitorSettings: Equatable, Sendable {
-    static let version = 1
-    static let encodedLength = 32
+    static let version = 2
+    static let encodedLength = 40
 
-    /// Raw value of `MonitorChemistrySetting`; an `Int` so that a value the
-    /// app does not know survives a read and is reported, not replaced.
-    var chemistry = MonitorChemistrySetting.automatic.rawValue
+    /// The battery type, `MonitorChemistry.wireValue`; an `Int` so that a
+    /// value the app does not know survives a read and is reported, not replaced.
+    var chemistry = MonitorChemistry.leadAcid.wireValue
     var rippleThreshold = 100
     var runningOnReadings = 2
     var runningOffReadings = 3
@@ -160,6 +154,15 @@ nonisolated struct MonitorSettings: Equatable, Sendable {
     var gainCorrection = 10_000
     var leadAcid = MonitorProfile.leadAcidDefaults
     var lifepo4 = MonitorProfile.lifepo4Defaults
+    var agm = MonitorProfile.agmDefaults
+
+    subscript(profile chemistry: MonitorChemistry) -> MonitorProfile {
+        switch chemistry {
+        case .leadAcid: leadAcid
+        case .lifepo4: lifepo4
+        case .agm: agm
+        }
+    }
 
     static let defaults = MonitorSettings()
 
@@ -184,6 +187,7 @@ nonisolated struct MonitorSettings: Equatable, Sendable {
         gainCorrection = reader.u16()
         leadAcid = Self.profile(&reader)
         lifepo4 = Self.profile(&reader)
+        agm = Self.profile(&reader)
     }
 
     private static func profile(_ reader: inout ByteReader) -> MonitorProfile {
@@ -206,7 +210,7 @@ nonisolated struct MonitorSettings: Equatable, Sendable {
         writer.i8(txPower)
         writer.u8(reserved)
         writer.u16(gainCorrection)
-        for profile in [leadAcid, lifepo4] {
+        for profile in [leadAcid, lifepo4, agm] {
             writer.u16(profile.chargeOk)
             writer.u16(profile.overvoltage)
             writer.u16(profile.crankGood)
@@ -226,7 +230,7 @@ nonisolated struct MonitorSettings: Equatable, Sendable {
     /// Everything the firmware would reject. Empty means the struct may be written.
     var issues: [Issue] {
         var found: [Issue] = []
-        if MonitorChemistrySetting(rawValue: chemistry) == nil {
+        if MonitorChemistry(wireValue: chemistry) == nil {
             found.append(Issue(field: "chemistry", message: "Unbekannte Batterieart."))
         }
         if reserved != 0 {
@@ -238,7 +242,8 @@ nonisolated struct MonitorSettings: Equatable, Sendable {
                 found.append(Issue(field: field.id, message: "Erlaubt: \(field.rangeText)"))
             }
         }
-        for (prefix, profile) in [("leadAcid", leadAcid), ("lifepo4", lifepo4)] {
+        for chemistry in MonitorChemistry.all {
+            let (prefix, profile) = (chemistry.rawValue, self[profile: chemistry])
             if profile.chargeOk >= profile.overvoltage {
                 found.append(Issue(field: "\(prefix).chargeOk", message: "Muss unter der Überspannungsgrenze liegen."))
             }
@@ -318,8 +323,12 @@ nonisolated struct MonitorSettingsField: Identifiable, @unchecked Sendable {
     ]
 
     static func profile(_ chemistry: MonitorChemistry) -> [MonitorSettingsField] {
-        let prefix = chemistry == .leadAcid ? "leadAcid" : "lifepo4"
-        let base: WritableKeyPath<MonitorSettings, MonitorProfile> = chemistry == .leadAcid ? \.leadAcid : \.lifepo4
+        let prefix = chemistry.rawValue
+        let base: WritableKeyPath<MonitorSettings, MonitorProfile> = switch chemistry {
+        case .leadAcid: \.leadAcid
+        case .lifepo4: \.lifepo4
+        case .agm: \.agm
+        }
         return [
             .init(id: "\(prefix).chargeOk", label: "Lädt ab", unit: "V", range: 12_500...14_800, decimals: 3,
                   keyPath: base.appending(path: \.chargeOk)),
@@ -333,13 +342,13 @@ nonisolated struct MonitorSettingsField: Identifiable, @unchecked Sendable {
     }
 
     static let all: [MonitorSettingsField] =
-        general + crank + radio + calibration + profile(.leadAcid) + profile(.lifepo4)
+        general + crank + radio + calibration + MonitorChemistry.all.flatMap(profile)
 }
 
 // MARK: - Device info
 
 nonisolated struct MonitorDeviceInfo: Equatable, Sendable {
-    static let protocolVersion = 1
+    static let protocolVersion = 2
     static let minimumLength = 20
 
     var protocolVersion: Int
@@ -350,7 +359,6 @@ nonisolated struct MonitorDeviceInfo: Equatable, Sendable {
     var resetReason: UInt32
     var uptime: TimeInterval
     var activeChemistry: MonitorChemistry?
-    var jumperClosed: Bool
     var settingsWereDiscarded: Bool
 
     /// Longer values are accepted: fields may be appended later.
@@ -369,13 +377,9 @@ nonisolated struct MonitorDeviceInfo: Equatable, Sendable {
         firmwareBuild = reader.u32()
         resetReason = reader.u32()
         uptime = TimeInterval(reader.u32())
-        switch reader.u8() {
-        case 1: activeChemistry = .leadAcid
-        case 2: activeChemistry = .lifepo4
-        default: activeChemistry = nil
-        }
+        activeChemistry = MonitorChemistry(wireValue: reader.u8())
+        // Bit 0 was the JP1 jumper in protocol 1; always 0 now.
         let flags = reader.u8()
-        jumperClosed = flags & 0x01 != 0
         settingsWereDiscarded = flags & 0x02 != 0
     }
 

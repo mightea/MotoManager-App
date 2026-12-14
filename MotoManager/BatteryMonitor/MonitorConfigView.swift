@@ -20,7 +20,7 @@ struct MonitorConfigView: View {
     @State private var info: MonitorDeviceInfo?
     /// What the board has.
     @State private var stored = MonitorSettings.defaults
-    @State private var chemistry = MonitorChemistrySetting.automatic
+    @State private var chemistry = MonitorChemistry.leadAcid
     /// Field id → what the user typed.
     @State private var texts: [String: String] = [:]
     @State private var profileShown = MonitorChemistry.leadAcid
@@ -34,7 +34,7 @@ struct MonitorConfigView: View {
     /// The settings as edited; `nil` while a field does not hold a number.
     private var draft: MonitorSettings? {
         var settings = stored
-        settings.chemistry = chemistry.rawValue
+        settings.chemistry = chemistry.wireValue
         for field in MonitorSettingsField.all {
             guard let raw = field.raw(from: texts[field.id] ?? "") else { return nil }
             settings[keyPath: field.keyPath] = raw
@@ -119,14 +119,11 @@ struct MonitorConfigView: View {
         VStack(alignment: .leading, spacing: 6) {
             FormLabel("Batterieart")
             GlassSegmentedControl(
-                segments: [
-                    .init(value: MonitorChemistrySetting.automatic, label: "Jumper"),
-                    .init(value: MonitorChemistrySetting.leadAcid, label: "Blei/AGM"),
-                    .init(value: MonitorChemistrySetting.lifepo4, label: "LiFePO4"),
-                ],
+                segments: MonitorChemistry.all.map { .init(value: $0, label: $0.label) },
                 selection: $chemistry
             )
-            Text("«Jumper» folgt dem Jumper JP1 auf der Platine.")
+            .onChange(of: chemistry) { _, new in profileShown = new }
+            Text("Bestimmt Ladezustand und Grenzwerte. AGM gilt auch für Reinblei (TPPL).")
                 .scaledFont(11, weight: .medium)
                 .foregroundStyle(.secondary)
         }
@@ -138,21 +135,19 @@ struct MonitorConfigView: View {
             VStack(alignment: .leading, spacing: 6) {
                 FormLabel("Grenzwerte je Batterieart")
                 GlassSegmentedControl(
-                    segments: [
-                        .init(value: MonitorChemistry.leadAcid, label: "Blei/AGM"),
-                        .init(value: MonitorChemistry.lifepo4, label: "LiFePO4"),
-                    ],
+                    segments: MonitorChemistry.all.map { .init(value: $0, label: $0.label) },
                     selection: $profileShown
                 )
             }
             ForEach(MonitorSettingsField.profile(profileShown)) { field in
                 input(field)
             }
-            let hidden: MonitorChemistry = profileShown == .leadAcid ? .lifepo4 : .leadAcid
-            if MonitorSettingsField.profile(hidden).contains(where: { problems[$0.id] != nil }) {
-                Label("Auch bei \(hidden.label) ist ein Wert ungültig.", systemImage: "exclamationmark.triangle.fill")
-                    .scaledFont(12, weight: .medium)
-                    .foregroundStyle(Theme.Colors.accent)
+            ForEach(MonitorChemistry.all.filter { $0 != profileShown }, id: \.self) { hidden in
+                if MonitorSettingsField.profile(hidden).contains(where: { problems[$0.id] != nil }) {
+                    Label("Auch bei \(hidden.label) ist ein Wert ungültig.", systemImage: "exclamationmark.triangle.fill")
+                        .scaledFont(12, weight: .medium)
+                        .foregroundStyle(Theme.Colors.accent)
+                }
             }
         }
 
@@ -180,8 +175,7 @@ struct MonitorConfigView: View {
                 infoRow("Hardware", info.hardwareLabel)
                 infoRow("Läuft seit", info.uptimeLabel)
                 infoRow("Letzter Neustart", info.resetReasonLabel)
-                infoRow("Batterieart aktiv", (info.activeChemistry?.label ?? "unbekannt")
-                    + (info.jumperClosed ? " · JP1 geschlossen" : " · JP1 offen"))
+                infoRow("Batterieart aktiv", info.activeChemistry?.label ?? "unbekannt")
             }
             .formFieldBox(computed: true)
             if info.settingsWereDiscarded {
@@ -265,7 +259,7 @@ struct MonitorConfigView: View {
 
     private func show(_ settings: MonitorSettings) {
         stored = settings
-        chemistry = MonitorChemistrySetting(rawValue: settings.chemistry) ?? .automatic
+        chemistry = MonitorChemistry(wireValue: settings.chemistry) ?? .leadAcid
         texts = Dictionary(uniqueKeysWithValues: MonitorSettingsField.all.map {
             ($0.id, $0.text(settings[keyPath: $0.keyPath]))
         })
@@ -279,7 +273,9 @@ struct MonitorConfigView: View {
             let info = try await client.deviceInfo()
             guard info.settingsVersion == MonitorSettings.version else {
                 phase = .failed("Die Firmware verwendet Einstellungsversion \(info.settingsVersion); "
-                    + "diese App kennt Version \(MonitorSettings.version). Bitte die App aktualisieren.")
+                    + "diese App kennt Version \(MonitorSettings.version). Bitte "
+                    + (info.settingsVersion > MonitorSettings.version ? "die App" : "die Firmware des Monitors")
+                    + " aktualisieren.")
                 return
             }
             let settings = try await client.settings()
