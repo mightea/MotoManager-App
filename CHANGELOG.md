@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.23.0](https://github.com/mightea/MotoManager-App/compare/v0.22.0...v0.23.0) (2026-12-14)
+
+
+### Features
+
+* add moto-monitor battery monitor diagnostics and configuration ([e5e4eb9](https://github.com/mightea/MotoManager-App/commit/e5e4eb906636c0ad3a32f6a81c841cf4a3b7aad5))
+* add moto-monitor battery monitor diagnostics and configuration ([e18b330](https://github.com/mightea/MotoManager-App/commit/e18b330960c9337924ebe7d8680fb4d2db288ad8))
+* follow moto-monitor protocol 2 with AGM and without the chemistry jumper ([03f1ad3](https://github.com/mightea/MotoManager-App/commit/03f1ad3e8b72741992bd798ff51d9c91111dff8d))
+* let a moto-monitor be named so several boards can be told apart ([4c6d3af](https://github.com/mightea/MotoManager-App/commit/4c6d3afa7864207b30a1f73c6710ad87053b6b40))
+
+
+### Bug Fixes
+
+* list only moto-monitors when linking a battery monitor ([0e7f24d](https://github.com/mightea/MotoManager-App/commit/0e7f24dfa6c463a1dea1e7be1f5b3722c57b11a8))
+
 ## [0.22.0](https://github.com/mightea/MotoManager-App/compare/v0.21.1...v0.22.0) (2026-11-15)
 
 
