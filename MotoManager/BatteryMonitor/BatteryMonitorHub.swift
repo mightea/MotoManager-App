@@ -1,0 +1,288 @@
+import Combine
+import Foundation
+
+/// Which board belongs to a bike. Kept on this device only: the identifier
+/// is the one iOS gives the board, and it differs on every phone.
+struct MonitorLink: Codable, Equatable {
+    var peripheralId: UUID
+    var deviceName: String
+    var linkedAt: Date
+
+    var isDemo: Bool { peripheralId == MockMonitorTransport.demoIdentifier }
+}
+
+/// A recording that was running when the app last ran, so a relaunch in the
+/// background (or after a crash) carries on in the same file.
+private struct ActiveRecording: Codable {
+    var bikeKey: String
+    var bikeName: String
+    var fileName: String
+}
+
+/// Links between bikes and boards, and the live connection per bike.
+@MainActor
+final class BatteryMonitorHub: ObservableObject {
+    static let shared = BatteryMonitorHub()
+
+    @Published private(set) var links: [String: MonitorLink]
+
+    private var connections: [String: BatteryMonitorConnection] = [:]
+    private let defaults: UserDefaults
+    private let sessionsRoot: URL
+    private let makeTransport: (MonitorLink) -> MonitorTransport
+
+    private static let linksKey = "com.motomanager.batteryMonitor.links"
+    private static let recordingKey = "com.motomanager.batteryMonitor.activeRecording"
+
+    init(defaults: UserDefaults = .standard,
+         sessionsRoot: URL? = nil,
+         makeTransport: ((MonitorLink) -> MonitorTransport)? = nil) {
+        self.defaults = defaults
+        self.sessionsRoot = sessionsRoot ?? URL.applicationSupportDirectory.appendingPathComponent("MonitorSessions")
+        self.makeTransport = makeTransport ?? { link in
+            if link.isDemo { return MockMonitorTransport() }
+            return CoreBluetoothMonitorTransport(identifier: link.peripheralId)
+        }
+        links = defaults.data(forKey: Self.linksKey)
+            .flatMap { try? JSONDecoder().decode([String: MonitorLink].self, from: $0) } ?? [:]
+    }
+
+    /// Motorcycle ids are only unique per server, so the key carries the host.
+    static func bikeKey(motorcycleId: Int, server: String? = nil) -> String {
+        let server = server ?? NetworkManager.shared.baseURL
+        let host = URL(string: server)?.host() ?? server
+        let safe = host.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : "-" }.joined()
+        return "\(safe)_\(motorcycleId)"
+    }
+
+    func link(for key: String) -> MonitorLink? { links[key] }
+
+    func setLink(_ link: MonitorLink, for key: String) {
+        connections[key]?.shutDown()
+        connections[key] = nil
+        links[key] = link
+        persistLinks()
+    }
+
+    /// Recordings stay on the device.
+    func removeLink(for key: String) {
+        connections[key]?.shutDown()
+        connections[key] = nil
+        links[key] = nil
+        persistLinks()
+    }
+
+    /// The board was renamed: the link and the open connection carry the new name.
+    func renameDevice(for key: String, to name: String) {
+        guard var link = links[key], link.deviceName != name else { return }
+        link.deviceName = name
+        links[key] = link
+        persistLinks()
+        connections[key]?.deviceName = name
+    }
+
+    private func persistLinks() {
+        if let data = try? JSONEncoder().encode(links) { defaults.set(data, forKey: Self.linksKey) }
+    }
+
+    func sessionsDirectory(for key: String) -> URL { sessionsRoot.appendingPathComponent(key) }
+
+    /// The connection of a linked bike; the same object for as long as the link exists.
+    func connection(for key: String, bikeName: String) -> BatteryMonitorConnection? {
+        if let existing = connections[key] { return existing }
+        guard let link = links[key] else { return nil }
+        let connection = BatteryMonitorConnection(
+            bikeName: bikeName, deviceName: link.deviceName, transport: makeTransport(link),
+            sessionsDirectory: sessionsDirectory(for: key),
+            onRecordingChanged: { [weak self] url in self?.noteRecording(url, key: key, bikeName: bikeName) })
+        connections[key] = connection
+        return connection
+    }
+
+    // MARK: Recording across relaunches
+
+    private func noteRecording(_ url: URL?, key: String, bikeName: String) {
+        if let url {
+            let record = ActiveRecording(bikeKey: key, bikeName: bikeName, fileName: url.lastPathComponent)
+            if let data = try? JSONEncoder().encode(record) { defaults.set(data, forKey: Self.recordingKey) }
+        } else {
+            defaults.removeObject(forKey: Self.recordingKey)
+        }
+    }
+
+    /// Call at launch. If a recording was running, connects again and
+    /// continues it. Does nothing otherwise, so Bluetooth stays untouched
+    /// (and unasked for) until the user opens the monitor.
+    func resumeInterruptedRecording() {
+        guard let data = defaults.data(forKey: Self.recordingKey),
+              let record = try? JSONDecoder().decode(ActiveRecording.self, from: data) else { return }
+        let url = sessionsDirectory(for: record.bikeKey).appendingPathComponent(record.fileName)
+        guard let connection = connection(for: record.bikeKey, bikeName: record.bikeName),
+              connection.resumeRecording(at: url) else {
+            defaults.removeObject(forKey: Self.recordingKey)
+            return
+        }
+    }
+}
+
+/// The live side of one bike's monitor: link state, the incoming log, the
+/// values parsed from it, and the recording.
+@MainActor
+final class BatteryMonitorConnection: ObservableObject {
+    struct LoggedLine: Identifiable, Equatable {
+        let id: Int
+        let date: Date
+        let line: MonitorLogLine
+    }
+
+    @Published private(set) var state: MonitorLinkState = .idle
+    @Published private(set) var lines: [LoggedLine] = []
+    @Published private(set) var digest = MonitorLogDigest(voltageLimit: 900)
+    @Published private(set) var problem: MonitorError?
+    @Published private(set) var isRecording = false
+    @Published private(set) var recordedLineCount = 0
+    @Published private(set) var recordingStartedAt: Date?
+    @Published private(set) var recordingError: String?
+    /// Bumped when a recording file was added or finished.
+    @Published private(set) var sessionsVersion = 0
+
+    let bikeName: String
+    @Published fileprivate(set) var deviceName: String
+    let transport: MonitorTransport
+    let sessionsDirectory: URL
+
+    /// Lines kept for the live view; the recording has all of them.
+    static let lineLimit = 1500
+
+    private var splitter = MonitorLineSplitter()
+    private var recorder: MonitorSessionRecorder?
+    private var nextLineId = 0
+    /// The monitor screen is open.
+    private var isWatched = false
+    private let onRecordingChanged: (URL?) -> Void
+    private let now: () -> Date
+
+    init(bikeName: String, deviceName: String, transport: MonitorTransport, sessionsDirectory: URL,
+         onRecordingChanged: @escaping (URL?) -> Void = { _ in }, now: @escaping () -> Date = Date.init) {
+        self.bikeName = bikeName
+        self.deviceName = deviceName
+        self.transport = transport
+        self.sessionsDirectory = sessionsDirectory
+        self.onRecordingChanged = onRecordingChanged
+        self.now = now
+        transport.onEvent = { [weak self] event in self?.handle(event) }
+    }
+
+    var config: MonitorConfigClient { MonitorConfigClient(transport: transport) }
+
+    var sessions: [MonitorSessionFile] { MonitorSessionFile.list(in: sessionsDirectory) }
+
+    // MARK: Link
+
+    /// The monitor screen appeared: connect.
+    func watch() {
+        isWatched = true
+        transport.start()
+    }
+
+    /// The monitor screen went away: stay connected only for a recording.
+    func unwatch() {
+        isWatched = false
+        if !isRecording { transport.stop() }
+    }
+
+    func shutDown() {
+        stopRecording()
+        isWatched = false
+        transport.stop()
+    }
+
+    private func handle(_ event: MonitorTransportEvent) {
+        switch event {
+        case .state(let new):
+            let old = state
+            state = new
+            if new == .connected {
+                problem = nil
+                recorder?.mark("connected")
+            } else if old == .connected {
+                // The rest of a cut-off line will not arrive any more.
+                if let partial = splitter.flush() { accept(partial) }
+                digest.endOfStream()
+                recorder?.mark("disconnected")
+            }
+        case .log(let data):
+            for line in splitter.append(data) { accept(line) }
+        case .problem(let error):
+            problem = error
+            recorder?.mark("problem: \(error.localizedDescription)")
+        }
+    }
+
+    private func accept(_ text: String) {
+        let date = now()
+        let line = MonitorLogParser.parse(text)
+        guard !line.raw.isEmpty else { return }
+        recorder?.write(line: line.raw, at: date)
+        if recorder != nil { recordedLineCount += 1 }
+        digest.consume(line, at: date)
+        lines.append(LoggedLine(id: nextLineId, date: date, line: line))
+        nextLineId += 1
+        if lines.count > Self.lineLimit { lines.removeFirst(lines.count - Self.lineLimit) }
+    }
+
+    func clearLog() {
+        lines = []
+        digest = MonitorLogDigest(voltageLimit: 900)
+    }
+
+    // MARK: Recording
+
+    func startRecording() {
+        guard recorder == nil else { return }
+        do {
+            let recorder = try MonitorSessionRecorder(directory: sessionsDirectory, bikeName: bikeName,
+                                                      deviceName: deviceName, now: now())
+            begin(recorder)
+            recorder.mark(state == .connected ? "recording started, connected" : "recording started, not connected")
+        } catch {
+            recordingError = "Die Aufzeichnung konnte nicht angelegt werden: \(error.localizedDescription)"
+        }
+    }
+
+    /// Continues a file after a relaunch. Returns whether the file was there.
+    func resumeRecording(at url: URL) -> Bool {
+        guard recorder == nil, let recorder = try? MonitorSessionRecorder(resuming: url) else { return false }
+        begin(recorder)
+        recorder.mark("app relaunched, recording resumed")
+        transport.start()
+        return true
+    }
+
+    private func begin(_ recorder: MonitorSessionRecorder) {
+        self.recorder = recorder
+        recordingError = nil
+        recordedLineCount = 0
+        recordingStartedAt = now()
+        isRecording = true
+        sessionsVersion += 1
+        onRecordingChanged(recorder.url)
+    }
+
+    func stopRecording() {
+        guard let recorder else { return }
+        recorder.mark("recording stopped")
+        recorder.close()
+        self.recorder = nil
+        isRecording = false
+        recordingStartedAt = nil
+        sessionsVersion += 1
+        onRecordingChanged(nil)
+        if !isWatched { transport.stop() }
+    }
+
+    func deleteSession(_ session: MonitorSessionFile) {
+        try? FileManager.default.removeItem(at: session.url)
+        sessionsVersion += 1
+    }
+}

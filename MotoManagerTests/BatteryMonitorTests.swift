@@ -1,0 +1,640 @@
+import Foundation
+import Testing
+@testable import MotoManager
+
+// MARK: - Log parser
+
+@MainActor
+struct MonitorLogParserTests {
+    @Test func parsesAMeasurementLineOfTheTestFirmware() throws {
+        let line = MonitorLogParser.parse(
+            "[00:00:12.345,000] <inf> moto: # 11  14.204 V (raw 14.238, VREF 1253 mV)  lead-acid SoC 100 %  "
+                + "die 18.00 C  RUNNING charging  crank min 9.479 V")
+        #expect(line.level == "inf")
+        #expect(line.module == "moto")
+        #expect(abs((line.uptime ?? 0) - 12.345) < 0.0001)
+        guard case .measurement(let m) = line.content else {
+            Issue.record("not a measurement: \(line.content)")
+            return
+        }
+        #expect(m.sequence == 11)
+        #expect(m.voltage == 14.204)
+        #expect(m.rawVoltage == 14.238)
+        #expect(m.referenceMillivolts == 1253)
+        #expect(m.chemistry == .leadAcid)
+        #expect(m.stateOfCharge == 100)
+        #expect(m.temperature == 18.0)
+        #expect(m.isRunning == true)
+        #expect(m.isCharging)
+        #expect(!m.isLow && !m.isCold && !m.isOvervoltage)
+        #expect(m.crankMinimum == 9.479)
+    }
+
+    @Test func parsesFlagsNegativeTemperatureAndNoCrankYet() throws {
+        let line = MonitorLogParser.parse(
+            "[00:10:00.000,000] <inf> moto: #  7  11.850 V (raw 11.880, VREF 1250 mV)  LiFePO4 SoC  12 %  "
+                + "die -3.50 C  parked LOW COLD OVERVOLTAGE  crank min -")
+        guard case .measurement(let m) = line.content else {
+            Issue.record("not a measurement")
+            return
+        }
+        #expect(m.chemistry == .lifepo4)
+        #expect(m.stateOfCharge == 12)
+        #expect(m.temperature == -3.5)
+        #expect(m.isRunning == false)
+        #expect(!m.isCharging)
+        #expect(m.isLow && m.isCold && m.isOvervoltage)
+        #expect(m.crankMinimum == nil)
+    }
+
+    /// The line of the protocol 2 firmware: ripple added, AGM, "crank" without "min".
+    @Test func parsesTheMeasurementLineOfTheConfigurableFirmware() throws {
+        let line = MonitorLogParser.parse(
+            "[00:02:10.000,000] <inf> moto: # 65  14.310 V (raw 14.344, VREF 1253 mV)  ripple 212 mV  AGM SoC  97 %  "
+                + "die 21.25 C  RUNNING charging  crank 10.120 V")
+        guard case .measurement(let m) = line.content else {
+            Issue.record("not a measurement")
+            return
+        }
+        #expect(m.voltage == 14.31)
+        #expect(m.chemistry == .agm)
+        #expect(m.stateOfCharge == 97)
+        #expect(m.temperature == 21.25)
+        #expect(m.isRunning == true && m.isCharging)
+        #expect(m.crankMinimum == 10.12)
+    }
+
+    /// The format will change: a line with only the essentials still counts,
+    /// and unknown additions do no harm.
+    @Test func toleratesAReducedOrExtendedMeasurementLine() {
+        guard case .measurement(let bare) = MonitorLogParser.parse("# 3 12.6 V").content else {
+            Issue.record("bare line not parsed")
+            return
+        }
+        #expect(bare.sequence == 3)
+        #expect(bare.voltage == 12.6)
+        #expect(bare.stateOfCharge == nil && bare.temperature == nil && bare.isRunning == nil)
+
+        let extended = MonitorLogParser.parse(
+            "<inf> moto: # 4  13.900 V  ripple 180 mV  SoC 80 %  RUNNING  crank min 10.100 V  flux 7")
+        guard case .measurement(let m) = extended.content else {
+            Issue.record("extended line not parsed")
+            return
+        }
+        #expect(m.voltage == 13.9)
+        #expect(m.stateOfCharge == 80)
+        #expect(m.isRunning == true)
+        #expect(m.crankMinimum == 10.1)
+    }
+
+    @Test func parsesCrankSamplesAndSummary() {
+        #expect(MonitorLogParser.parse("[00:01:00.002,000] <inf> moto:   t   120 ms   9.612 V").content
+            == .crankSample(CrankSample(milliseconds: 120, voltage: 9.612)))
+        #expect(MonitorLogParser.parse("[00:01:00.000,000] <inf> moto:   t  -200 ms  12.650 V").content
+            == .crankSample(CrankSample(milliseconds: -200, voltage: 12.65)))
+
+        let summary = MonitorLogParser.parse(
+            "[00:01:03.500,000] <inf> moto: crank: before 12.650 V, minimum 9.479 V at 35 ms, "
+                + "below 11.650 V for 870 ms, after 3 s 14.050 V, 0 late samples -> replace battery")
+        #expect(summary.content == .crankSummary(CrankSummary(
+            before: 12.65, minimum: 9.479, minimumAtMilliseconds: 35,
+            belowVoltage: 11.65, belowMilliseconds: 870, rating: "replace battery")))
+    }
+
+    @Test func keepsUnknownLinesAsText() {
+        let line = MonitorLogParser.parse("[00:00:01.000,000] <wrn> moto: VREF only 12 mV: is J2 pin 5 connected?")
+        #expect(line.content == .text)
+        #expect(line.isWarning)
+        #expect(line.message == "VREF only 12 mV: is J2 pin 5 connected?")
+
+        // No Zephyr prefix at all, and near misses of the known lines.
+        #expect(MonitorLogParser.parse("*** Booting Zephyr OS build v4.1.0 ***").content == .text)
+        #expect(MonitorLogParser.parse("crank detected: 11450 mV, 1200 mV below the last reading").content == .text)
+        #expect(MonitorLogParser.parse("<inf> moto: # of samples: 12").content == .text)
+        #expect(MonitorLogParser.parse("").content == .text)
+    }
+
+    @Test func stripsColourCodesAndLineEndings() {
+        let line = MonitorLogParser.parse("\u{1B}[1;33m[00:00:02.000,000] <wrn> moto: reading clipped\u{1B}[0m\r\n")
+        #expect(line.raw == "[00:00:02.000,000] <wrn> moto: reading clipped")
+        #expect(line.level == "wrn")
+        #expect(line.message == "reading clipped")
+    }
+}
+
+@MainActor
+struct MonitorLineSplitterTests {
+    @Test func joinsLinesCutAcrossNotifications() {
+        var splitter = MonitorLineSplitter()
+        #expect(splitter.append(Data("first li".utf8)).isEmpty)
+        #expect(splitter.append(Data("ne\r\nsecond\nthi".utf8)) == ["first line", "second"])
+        #expect(splitter.append(Data("rd\n".utf8)) == ["third"])
+        #expect(splitter.flush() == nil)
+    }
+
+    @Test func survivesACharacterCutInTheMiddle() {
+        var splitter = MonitorLineSplitter()
+        let bytes = Array("die 18.00 °C\n".utf8)
+        let cut = bytes.firstIndex(of: 0xC2)! + 1 // between the two bytes of "°"
+        #expect(splitter.append(Data(bytes[..<cut])).isEmpty)
+        #expect(splitter.append(Data(bytes[cut...])) == ["die 18.00 °C"])
+    }
+
+    @Test func flushReturnsTheUnfinishedLineAndCapsEndlessOnes() {
+        var splitter = MonitorLineSplitter()
+        _ = splitter.append(Data("half".utf8))
+        #expect(splitter.flush() == "half")
+        #expect(splitter.flush() == nil)
+
+        let endless = Data(repeating: 0x41, count: MonitorLineSplitter.maxLineLength + 1)
+        #expect(splitter.append(endless).count == 1)
+    }
+}
+
+@MainActor
+struct CrankTraceAssemblerTests {
+    private func line(_ text: String) -> MonitorLogLine { MonitorLogParser.parse(text) }
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    @Test func collectsSamplesUntilTheSummary() {
+        var assembler = CrankTraceAssembler()
+        #expect(assembler.consume(line("  t  -20 ms  12.650 V"), at: now) == nil)
+        #expect(assembler.consume(line("  t    0 ms   8.100 V"), at: now) == nil)
+        // Other lines in between do not end the capture.
+        #expect(assembler.consume(line("<inf> moto: phone connected"), at: now) == nil)
+        #expect(assembler.consume(line("  t   20 ms   9.900 V"), at: now) == nil)
+        let trace = assembler.consume(line("crank: before 12.650 V, minimum 8.100 V at 0 ms -> replace battery"), at: now)
+        #expect(trace?.samples.count == 3)
+        #expect(trace?.summary?.minimum == 8.1)
+        #expect(trace?.minimum == 8.1)
+        #expect(assembler.current == nil)
+    }
+
+    @Test func aStepBackInTimeStartsANewCapture() {
+        var assembler = CrankTraceAssembler()
+        _ = assembler.consume(line("  t    0 ms   9.000 V"), at: now)
+        _ = assembler.consume(line("  t   20 ms   9.500 V"), at: now)
+        // The summary was lost; the next capture begins.
+        let lost = assembler.consume(line("  t  -200 ms  12.700 V"), at: now)
+        #expect(lost?.samples.count == 2)
+        #expect(lost?.summary == nil)
+        #expect(lost?.minimum == 9.0)
+        #expect(assembler.flush()?.samples.count == 1)
+        #expect(assembler.flush() == nil)
+    }
+}
+
+// MARK: - Configuration codec
+
+@MainActor
+struct MonitorConfigCodecTests {
+    /// The defaults, byte for byte as the protocol document lays them out.
+    private let defaultBytes: [UInt8] = [
+        0x02,             // settings_version
+        0x01,             // battery type: flooded lead-acid
+        0x64, 0x00,       // ripple_threshold_mv 100
+        0x02, 0x03,       // running on / off readings
+        0xE8, 0x03,       // crank_trigger_drop_mv 1000
+        0xC8, 0x00,       // crank_min_duration_ms 200
+        0x1E, 0x00,       // parked_adv_interval_s 30
+        0x00,             // tx_power_dbm 0
+        0x00,             // reserved
+        0x10, 0x27,       // gain_correction 10000
+        0xE8, 0x35, 0x98, 0x3A, 0x10, 0x27, 0x80, 0x25, // lead-acid 13800 15000 10000 9600
+        0xE8, 0x35, 0x08, 0x39, 0x10, 0x27, 0x80, 0x25, // LiFePO4   13800 14600 10000 9600
+        0x14, 0x37, 0x98, 0x3A, 0x10, 0x27, 0x80, 0x25, // AGM       14100 15000 10000 9600
+    ]
+
+    @Test func defaultsEncodeToTheDocumentedLayout() {
+        let data = MonitorSettings.defaults.encoded()
+        #expect(data.count == MonitorSettings.encodedLength)
+        #expect([UInt8](data) == defaultBytes)
+    }
+
+    @Test func decodingReversesEncoding() throws {
+        var settings = MonitorSettings.defaults
+        settings.chemistry = MonitorChemistry.agm.wireValue
+        settings.agm.chargeOk = 14_200
+        settings.rippleThreshold = 250
+        settings.txPower = -12
+        settings.gainCorrection = 10_042
+        settings.lifepo4.overvoltage = 14_800
+        let decoded = try MonitorSettings(decoding: settings.encoded())
+        #expect(decoded == settings)
+        #expect(try MonitorSettings(decoding: Data(defaultBytes)) == .defaults)
+        // Negative TX power is a signed byte on the wire.
+        #expect(settings.encoded()[12] == 0xF4)
+    }
+
+    @Test func decodingRejectsWrongLengthAndVersion() {
+        #expect(throws: MonitorCodecError.wrongLength(expected: 40, actual: 39)) {
+            try MonitorSettings(decoding: Data(defaultBytes.dropLast()))
+        }
+        var other = defaultBytes
+        other[0] = 1
+        #expect(throws: MonitorCodecError.unsupportedSettingsVersion(1)) {
+            try MonitorSettings(decoding: Data(other))
+        }
+        // A protocol 1 board (32 bytes) is not read.
+        #expect(throws: MonitorCodecError.wrongLength(expected: 40, actual: 32)) {
+            try MonitorSettings(decoding: Data(defaultBytes.prefix(32)))
+        }
+    }
+
+    @Test func defaultsAreValidAndRangesAreEnforced() {
+        #expect(MonitorSettings.defaults.isValid)
+
+        var settings = MonitorSettings.defaults
+        settings.rippleThreshold = 9
+        settings.txPower = 9
+        #expect(Set(settings.issues.map(\.field)) == ["rippleThreshold", "txPower"])
+
+        // Both ends of every range are allowed, one step beyond is not.
+        for field in MonitorSettingsField.all {
+            for (value, ok) in [(field.range.lowerBound, true), (field.range.upperBound, true),
+                                (field.range.lowerBound - 1, false), (field.range.upperBound + 1, false)] {
+                var probe = MonitorSettings.defaults
+                probe[keyPath: field.keyPath] = value
+                // Only the range check: a boundary value may still break a cross-field rule.
+                let outOfRange = probe.issues.contains { $0.field == field.id && $0.message.hasPrefix("Erlaubt") }
+                #expect(outOfRange == !ok, "\(field.id) = \(value)")
+            }
+        }
+    }
+
+    @Test func crossFieldRulesAreEnforced() {
+        var settings = MonitorSettings.defaults
+        settings.leadAcid.chargeOk = 14_500
+        settings.leadAcid.overvoltage = 14_500
+        settings.lifepo4.crankReplace = 10_500
+        settings.agm.chargeOk = 15_000 // in range, but not below its overvoltage limit
+        #expect(Set(settings.issues.map(\.field)) == ["leadAcid.chargeOk", "lifepo4.crankReplace", "agm.chargeOk"])
+
+        // 0 was "follow JP1" in protocol 1 and is refused now.
+        for unknown in [0, 4] {
+            settings = .defaults
+            settings.chemistry = unknown
+            settings.reserved = 1
+            #expect(Set(settings.issues.map(\.field)) == ["chemistry", "reserved"])
+        }
+        for known in 1...3 {
+            settings = .defaults
+            settings.chemistry = known
+            #expect(settings.isValid)
+        }
+    }
+
+    @Test func fieldIdsAreUniqueAndCoverEveryNumber() {
+        let ids = MonitorSettingsField.all.map(\.id)
+        #expect(Set(ids).count == ids.count)
+        #expect(ids.count == 20)
+    }
+
+    @Test func fieldsConvertBetweenTextAndRawValues() {
+        let charge = MonitorSettingsField.profile(.leadAcid)[0]
+        #expect(charge.text(13_800) == "13.8")
+        #expect(charge.raw(from: "13.8") == 13_800)
+        #expect(charge.raw(from: " 14,25 ") == 14_250)
+        #expect(charge.raw(from: "") == nil)
+        #expect(charge.raw(from: "abc") == nil)
+
+        let gain = MonitorSettingsField.calibration[0]
+        #expect(gain.text(10_000) == "1.0000")
+        #expect(gain.raw(from: "0,9985") == 9_985)
+
+        let power = MonitorSettingsField.radio[1]
+        #expect(power.raw(from: "-12") == -12)
+        #expect(power.raw(from: "1.5") == nil)
+    }
+
+    @Test func decodesDeviceInfo() throws {
+        var writer = ByteWriter()
+        writer.u8(2); writer.u8(2)
+        writer.u8(0); writer.u8(3); writer.u8(1)
+        writer.u8(1)
+        writer.u32(0x203F_5BD0)
+        writer.u32(0b1_1000) // power-on + watchdog
+        writer.u32(93_784)
+        writer.u8(3)
+        writer.u8(0x02)
+        let info = try MonitorDeviceInfo(decoding: writer.data + Data([0xAA, 0xBB])) // appended fields are ignored
+        #expect(info.firmwareVersion == "0.3.1")
+        #expect(info.hardwareLabel == "Rev A")
+        #expect(info.buildLabel == "203f5bd0")
+        #expect(info.resetReasonLabel == "Einschalten, Watchdog")
+        #expect(info.uptime == 93_784)
+        #expect(info.uptimeLabel == "1 T 2 h")
+        #expect(info.activeChemistry == .agm)
+        #expect(info.settingsWereDiscarded)
+
+        #expect(throws: MonitorCodecError.wrongLength(expected: 20, actual: 19)) {
+            try MonitorDeviceInfo(decoding: writer.data.dropLast())
+        }
+        for other in [1, 3] { // the first proposal, and a future one
+            var data = writer.data
+            data[0] = UInt8(other)
+            #expect(throws: MonitorCodecError.unsupportedProtocolVersion(other)) {
+                try MonitorDeviceInfo(decoding: data)
+            }
+        }
+    }
+
+    @Test func decodesAnUnencryptedBTHomeAdvertisement() {
+        // What the test firmware broadcasts: pid, SoC, temperature, voltage,
+        // crank minimum, then the status flags.
+        let data = Data([0x40, 0x00, 0x07, 0x01, 0x5F, 0x02, 0x08, 0x07, 0x0C, 0x7C, 0x37, 0x0C, 0x07, 0x25,
+                         0x15, 0x00, 0x16, 0x01, 0x18, 0x00, 0x27, 0x01, 0x28, 0x01])
+        let preview = BTHomePreview(serviceData: data)
+        #expect(preview?.voltage == 14.204)
+        #expect(preview?.stateOfCharge == 95)
+        #expect(preview?.isRunning == true)
+        // Encrypted packets cannot be read without the key.
+        #expect(BTHomePreview(serviceData: Data([0x41, 0x12, 0x34])) == nil)
+    }
+}
+
+// MARK: - Mock board and configuration client
+
+@MainActor
+struct MonitorConfigClientTests {
+    private func connected() -> (MockMonitorTransport, MonitorConfigClient) {
+        let mock = MockMonitorTransport(measurementInterval: nil)
+        mock.start()
+        return (mock, MonitorConfigClient(transport: mock))
+    }
+
+    @Test func readsEditsWritesAndResets() async throws {
+        let (mock, client) = connected()
+        #expect(try await client.settings() == .defaults)
+        let info = try await client.deviceInfo()
+        #expect(info.settingsVersion == MonitorSettings.version)
+        #expect(info.activeChemistry == .leadAcid)
+
+        var edited = MonitorSettings.defaults
+        edited.chemistry = MonitorChemistry.agm.wireValue
+        edited.crankTriggerDrop = 800
+        try await client.save(edited)
+        #expect(mock.storedSettings == edited.encoded())
+        #expect(try await client.settings() == edited)
+        #expect(try await client.deviceInfo().activeChemistry == .agm)
+
+        #expect(try await client.resetToDefaults() == .defaults)
+        #expect(mock.storedSettings == MonitorSettings.defaults.encoded())
+    }
+
+    @Test func invalidSettingsNeverReachTheBoard() async throws {
+        let (mock, client) = connected()
+        var invalid = MonitorSettings.defaults
+        invalid.parkedAdvInterval = 5
+        await #expect(throws: MonitorError.rejected(.outOfRange)) { try await client.save(invalid) }
+        #expect(mock.storedSettings == MonitorSettings.defaults.encoded())
+    }
+
+    /// The mock is the reference for the firmware: it refuses what the
+    /// protocol says a board refuses, whatever the client sends.
+    @Test func theBoardRejectsBadWrites() async throws {
+        let (mock, _) = connected()
+        let valid = MonitorSettings.defaults.encoded()
+
+        await #expect(throws: MonitorError.rejected(.invalidLength)) {
+            try await mock.write(valid.dropLast(), to: .settings)
+        }
+        var wrongVersion = valid
+        wrongVersion[0] = 1
+        await #expect(throws: MonitorError.rejected(.unsupportedVersion)) {
+            try await mock.write(wrongVersion, to: .settings)
+        }
+        var followJumper = valid
+        followJumper[1] = 0 // battery type 0 was "follow JP1" in protocol 1
+        await #expect(throws: MonitorError.rejected(.outOfRange)) {
+            try await mock.write(followJumper, to: .settings)
+        }
+        var outOfRange = valid
+        outOfRange[4] = 0 // running_on_readings below 1
+        await #expect(throws: MonitorError.rejected(.outOfRange)) {
+            try await mock.write(outOfRange, to: .settings)
+        }
+        await #expect(throws: MonitorError.rejected(.unknownCommand)) {
+            try await mock.write(Data([0x7F]), to: .command)
+        }
+        #expect(mock.storedSettings == valid)
+    }
+
+    @Test func renamesTheBoardAndRestoresTheDefaultName() async throws {
+        let (mock, client) = connected()
+        #expect(try await client.name() == MockMonitorTransport.defaultName)
+
+        #expect(try await client.rename("  BMW R 100/7 ") == "BMW R 100/7")
+        #expect(mock.storedName == "BMW R 100/7")
+        #expect(mock.name == "BMW R 100/7")
+
+        // Resetting the settings leaves the name alone.
+        _ = try await client.resetToDefaults()
+        #expect(try await client.name() == "BMW R 100/7")
+
+        #expect(try await client.rename("") == MockMonitorTransport.defaultName)
+        #expect(mock.storedName == nil)
+    }
+
+    @Test func namesAreLimitedTo20BytesOfUTF8() async throws {
+        let (mock, client) = connected()
+        #expect(MonitorDeviceName.issue("12345678901234567890") == nil)
+        #expect(MonitorDeviceName.issue("123456789012345678901") != nil)
+        // 19 characters, but 21 bytes: two umlauts count twice.
+        #expect(MonitorDeviceName.issue("Zündapp KS 601 grün") != nil)
+        #expect(MonitorDeviceName.issue("Zündapp KS 601") == nil)
+        #expect(MonitorDeviceName.issue("Tab\there") != nil)
+        #expect(MonitorDeviceName.issue("   ") == nil)
+
+        await #expect(throws: MonitorError.rejected(.outOfRange)) {
+            _ = try await client.rename("123456789012345678901")
+        }
+        // The board checks too, whatever a client sends.
+        await #expect(throws: MonitorError.rejected(.invalidLength)) {
+            try await mock.write(Data(repeating: 0x41, count: 21), to: .name)
+        }
+        await #expect(throws: MonitorError.rejected(.outOfRange)) {
+            try await mock.write(Data([0x41, 0x0A]), to: .name)
+        }
+        await #expect(throws: MonitorError.rejected(.outOfRange)) {
+            try await mock.write(Data([0xC3]), to: .name) // cut-off UTF-8
+        }
+        #expect(mock.storedName == nil)
+    }
+
+    @Test func suggestsABikeNameThatFits() {
+        #expect(MonitorDeviceName.suggestion(from: "BMW R 100/7") == "BMW R 100/7")
+        let long = MonitorDeviceName.suggestion(from: "Moto Guzzi V7 850 Special Édition")
+        #expect(long.utf8.count <= MonitorDeviceName.maxLength)
+        #expect(long == "Moto Guzzi V7 850 Sp")
+        #expect(MonitorDeviceName.issue(long) == nil)
+        // Never cuts a character in half.
+        #expect(MonitorDeviceName.suggestion(from: "ääääääääääää").utf8.count == 20)
+    }
+
+    @Test func aFirmwareWithoutTheNameStillConfigures() async throws {
+        let (mock, client) = connected()
+        mock.hasNameCharacteristic = false
+        #expect(try await client.name() == nil)
+        #expect(try await client.settings() == .defaults)
+        await #expect(throws: MonitorError.nameUnavailable) { _ = try await client.rename("BMW") }
+    }
+
+    @Test func recognisesARenamedBoardByItsMarker() {
+        #expect(MonitorAdvertising.isMonitor(name: "moto-monitor 4D4F", manufacturerData: nil))
+        #expect(MonitorAdvertising.isMonitor(name: "BMW R 100/7", manufacturerData: Data([0xFF, 0xFF, 0x4D, 0x4D])))
+        #expect(!MonitorAdvertising.isMonitor(name: "BMW R 100/7", manufacturerData: nil))
+        #expect(!MonitorAdvertising.isMonitor(name: nil, manufacturerData: Data([0x4C, 0x00, 0x10, 0x05])))
+    }
+
+    @Test func reportsMissingServicePairingAndLostLink() async {
+        let (mock, client) = connected()
+        mock.hasConfigurationService = false
+        await #expect(throws: MonitorError.configurationUnavailable) { try await client.settings() }
+
+        mock.hasConfigurationService = true
+        mock.requiresPairing = true
+        await #expect(throws: MonitorError.pairingRequired) { try await client.deviceInfo() }
+
+        mock.requiresPairing = false
+        mock.stop()
+        await #expect(throws: MonitorError.notConnected) { try await client.settings() }
+    }
+}
+
+// MARK: - Recording
+
+@MainActor
+struct MonitorRecordingTests {
+    private func temporaryDirectory() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("monitor-tests-\(UUID().uuidString)")
+    }
+
+    private func makeConnection(_ mock: MockMonitorTransport, directory: URL) -> BatteryMonitorConnection {
+        BatteryMonitorConnection(bikeName: "BMW R 100/7", deviceName: "moto-monitor", transport: mock,
+                                 sessionsDirectory: directory)
+    }
+
+    @Test func liveValuesFollowTheStreamInSmallNotifications() {
+        let mock = MockMonitorTransport(measurementInterval: nil)
+        mock.chunkSize = 7 // every line arrives in many pieces
+        let connection = makeConnection(mock, directory: temporaryDirectory())
+        connection.watch()
+        #expect(connection.state == .connected)
+
+        mock.emitMeasurement(millivolts: 12_640, soc: 95)
+        mock.emitCrank(before: 12_650, minimum: 9_480)
+        mock.emitLine("engine running (14180 mV)")
+        mock.emitMeasurement(millivolts: 14_180, soc: 95, running: true, charging: true)
+
+        #expect(connection.digest.measurementCount == 2)
+        #expect(connection.digest.latest?.voltage == 14.18)
+        #expect(connection.digest.latest?.isRunning == true)
+        #expect(connection.digest.latest?.crankMinimum == 9.48)
+        #expect(connection.digest.traces.count == 1)
+        #expect(connection.digest.traces.first?.samples.count == 160)
+        #expect(connection.digest.traces.first?.summary?.rating == "replace battery")
+        #expect(connection.lines.last?.line.isWarning == false)
+    }
+
+    @Test func recordingSurvivesALossOfSignalAndReadsBack() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let mock = MockMonitorTransport(measurementInterval: nil)
+        let connection = makeConnection(mock, directory: directory)
+        connection.watch()
+        connection.startRecording()
+        #expect(connection.isRecording)
+
+        mock.emitMeasurement(millivolts: 12_600)
+        mock.emit("[00:00:04.000,000] <inf> moto: #  2  12.5") // cut off by the loss of signal
+        mock.dropConnection()
+        mock.emitMeasurement(millivolts: 14_100, running: true, charging: true)
+        mock.emitLine("something the parser has never seen", level: "wrn")
+
+        // The screen closes: the link must stay up for the recording.
+        connection.unwatch()
+        #expect(mock.state == .connected)
+        mock.emitMeasurement(millivolts: 14_200, running: true, charging: true)
+
+        connection.stopRecording()
+        #expect(!connection.isRecording)
+        #expect(mock.state == .idle) // nothing left to stay connected for
+
+        let file = try #require(connection.sessions.first)
+        #expect(file.url.lastPathComponent.hasPrefix("moto-monitor_BMW-R-100-7_"))
+        let text = try String(contentsOf: file.url, encoding: .utf8)
+        #expect(text.hasPrefix("# moto-monitor log\n# bike: BMW R 100/7\n"))
+
+        let recorded = try RecordedSession(contentsOf: file.url)
+        #expect(recorded.disconnects == 1)
+        #expect(recorded.digest.measurementCount == 3)
+        // The line cut off by the loss of signal is kept as far as it came.
+        #expect(recorded.rows.contains { $0.text.hasSuffix("#  2  12.5") && $0.line?.content == .text })
+        #expect(recorded.digest.maximumVoltage == 14.2)
+        #expect(recorded.rows.contains { $0.line == nil && $0.text == "disconnected" })
+        #expect(recorded.rows.contains { $0.line?.content == .text && $0.line?.isWarning == true })
+        // Every row carries the phone's time.
+        #expect(recorded.rows.allSatisfy { abs($0.date.timeIntervalSinceNow) < 60 })
+    }
+
+    @Test func aRelaunchContinuesTheSameFile() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = "monitor-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var mocks: [MockMonitorTransport] = []
+        let makeHub = {
+            BatteryMonitorHub(defaults: defaults, sessionsRoot: directory) { _ in
+                let mock = MockMonitorTransport(measurementInterval: nil)
+                mocks.append(mock)
+                return mock
+            }
+        }
+
+        let first = makeHub()
+        first.setLink(MonitorLink(peripheralId: UUID(), deviceName: "moto-monitor", linkedAt: Date()), for: "host_39")
+        let before = try #require(first.connection(for: "host_39", bikeName: "BMW R 100/7"))
+        before.watch()
+        before.startRecording()
+        mocks[0].emitMeasurement(millivolts: 12_600)
+        // The app is gone without a chance to stop the recording.
+
+        let second = makeHub()
+        #expect(second.link(for: "host_39") != nil)
+        second.resumeInterruptedRecording()
+        let after = try #require(second.connection(for: "host_39", bikeName: "BMW R 100/7"))
+        #expect(after.isRecording)
+        #expect(mocks[1].state == .connected) // connected again without the screen
+        mocks[1].emitMeasurement(millivolts: 14_100, running: true, charging: true)
+        after.stopRecording()
+
+        #expect(after.sessions.count == 1)
+        let recorded = try RecordedSession(contentsOf: try #require(after.sessions.first).url)
+        #expect(recorded.digest.measurementCount == 2)
+        #expect(recorded.rows.contains { $0.text == "app relaunched, recording resumed" })
+
+        // Stopped: the next launch has nothing to resume.
+        let third = makeHub()
+        third.resumeInterruptedRecording()
+        #expect(third.connection(for: "host_39", bikeName: "BMW R 100/7")?.isRecording == false)
+    }
+
+    @Test func sessionRowsRoundTripTheirTimestamp() throws {
+        let date = Date(timeIntervalSince1970: 1_797_170_602.431)
+        let row = MonitorSessionFormat.row("some\ttext with a tab", at: date)
+        let parsed = try #require(MonitorSessionFormat.parseRow(row.dropLast()))
+        #expect(abs(parsed.date.timeIntervalSince(date)) < 0.002) // stored to the millisecond
+        #expect(parsed.text == "some\ttext with a tab")
+        #expect(MonitorSessionFormat.parseRow("# header") == nil)
+        #expect(MonitorSessionFormat.parseRow("no tab here") == nil)
+    }
+
+    @Test func bikeKeysAreScopedToTheServer() {
+        #expect(BatteryMonitorHub.bikeKey(motorcycleId: 39, server: "https://moto.example.org") == "moto-example-org_39")
+        #expect(BatteryMonitorHub.bikeKey(motorcycleId: 39, server: "http://localhost:3010") == "localhost_39")
+        #expect(BatteryMonitorHub.bikeKey(motorcycleId: 39, server: "https://a.example")
+            != BatteryMonitorHub.bikeKey(motorcycleId: 39, server: "https://b.example"))
+    }
+}

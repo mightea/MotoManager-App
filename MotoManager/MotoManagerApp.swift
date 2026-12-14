@@ -18,6 +18,12 @@ struct MotoManagerApp: App {
     @StateObject private var persistenceMonitor = PersistenceMonitor.shared
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        // A battery-monitor recording that was running carries on, also when
+        // iOS relaunched the app in the background for a Bluetooth event.
+        BatteryMonitorHub.shared.resumeInterruptedRecording()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()

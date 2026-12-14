@@ -24,6 +24,8 @@ struct WorkshopView: View {
     @State private var showingAddDetail = false
     @State private var editingDetail: SDMotorcycleDetail?
     @State private var showingTirePressure = false
+    @State private var showingBatteryMonitor = false
+    @ObservedObject private var monitorHub = BatteryMonitorHub.shared
     @State private var showingDocumentImporter = false
     @State private var isUploadingDocument = false
     @State private var documentUploadError: String?
@@ -162,6 +164,10 @@ struct WorkshopView: View {
             AddTirePressureView(viewModel: viewModel)
                 .glassSheet()
         }
+        .sheet(isPresented: $showingBatteryMonitor) {
+            BatteryMonitorView(motorcycle: viewModel.motorcycle)
+                .glassSheet()
+        }
         .fullScreenCover(isPresented: $showingScanner, onDismiss: {
             // Ask for title and type only once the scanner is gone — a sheet
             // presented while the cover dismisses would be dropped.
@@ -244,6 +250,7 @@ struct WorkshopView: View {
             } else {
                 documentsSection
                 vehicleSection
+                batteryMonitorSection
                 tirePressureSection
                 detailsSection
                 torqueSection
@@ -402,6 +409,32 @@ struct WorkshopView: View {
             }
         } header: {
             sectionHeader("Fahrzeug")
+        }
+    }
+
+    // MARK: - Battery monitor (moto-monitor board over Bluetooth)
+
+    private var batteryMonitorSection: some View {
+        let link = monitorHub.link(for: BatteryMonitorHub.bikeKey(motorcycleId: viewModel.motorcycle.id))
+        return Section {
+            Button { showingBatteryMonitor = true } label: {
+                HStack {
+                    Label(link == nil ? "Monitor verbinden" : "Live-Werte und Protokoll",
+                          systemImage: "minus.plus.batteryblock")
+                        .scaledFont(13, weight: .semibold)
+                    Spacer()
+                    if let link {
+                        Text(link.deviceName)
+                            .scaledFont(13, weight: .medium)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .tint(Theme.Colors.primary)
+            .accessibilityIdentifier("workshop.batteryMonitor")
+        } header: {
+            sectionHeader("Batteriemonitor")
         }
     }
 

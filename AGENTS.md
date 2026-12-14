@@ -103,6 +103,7 @@ MotoManager/
 ├── Views/                   # SwiftUI screens
 ├── Networking/              # NetworkManager, KeychainHelper, SyncEngine, CacheStore
 ├── Persistence/             # SwiftData @Model entities + DTO⇆model mapping
+├── BatteryMonitor/          # moto-monitor board over Bluetooth LE (see below)
 ├── Printing/                # part-label rendering + AirPrint
 ├── Scanning/                # odometer OCR + part-label scanning
 └── UI/                      # design tokens + reusable visual primitives
@@ -149,6 +150,16 @@ Singleton at `MotoManager/Networking/NetworkManager.swift`.
 - Poisoned records (5 failed pushes) stop retrying and surface as a tappable "retry" in the status accessory.
 - Status is **transparent**: `UI/StatusAccessoryBar.swift` renders in the TabView's bottom accessory (offline / syncing / N pending / refresh-failed; hidden when synced) + `UI/PendingBadge.swift` on unsynced rows.
 - Backend support lives in the `MotoManagerApi` migrations, starting with `011_sync_metadata.sql` (`clientId`/`updatedAt`/`deletedAt` + idempotent creates + soft-delete + `?since`) and extended by the parts/details migrations. **Deploy the API before the client relies on it** (the client tolerates missing fields: falls back to `serverId` matching + full fetch).
+
+## Battery monitor (moto-monitor, Bluetooth LE)
+
+`MotoManager/BatteryMonitor/` talks to the self-built moto-monitor board (separate firmware repo). Opened from the Technik tab ("Batteriemonitor" section) as a sheet.
+
+- **Diagnostics** work against today's test firmware: the Zephyr text log over the Nordic UART Service. `MonitorLogParser.swift` is deliberately tolerant (the line format is not a contract): unknown lines stay text. `MonitorSessionRecorder.swift` writes a recording as plain text with the phone's time per row; `RecordedSession` re-parses a file, so stored recordings follow parser changes.
+- **Configuration** follows `docs/moto-monitor-config-protocol.md`, a proposal the firmware does not implement yet. `MonitorConfigProtocol.swift` is that document in code — **change both together**.
+- Everything above the radio goes through the `MonitorTransport` protocol. `CoreBluetoothMonitorTransport` is the real one (the app's only own CoreBluetooth use; needs hardware, not unit-tested); `MockMonitorTransport` simulates a board per the spec and is offered as "Demo-Monitor" in the simulator (or with the `-MonitorDemo` launch argument).
+- The bike ↔ board link lives in UserDefaults on the device (`BatteryMonitorHub`, keyed by server host + motorcycle id), not on the server.
+- Recording continues in the background via the `bluetooth-central` background mode (`Supporting/Info.plist`). The `CBCentralManager` is created lazily (first use asks for the Bluetooth permission) — except at launch when a recording was running (`resumeInterruptedRecording`).
 
 ## UI / Visual Style
 
