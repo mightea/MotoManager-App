@@ -10,8 +10,6 @@ struct DiscoveredMonitor: Identifiable, Equatable {
     let id: UUID
     var name: String
     var rssi: Int
-    /// A moto-monitor (by its marker or default name), as opposed to any other BTHome device.
-    var isMonitor: Bool
     var preview: BTHomePreview?
     var lastSeen: Date
 }
@@ -61,6 +59,8 @@ final class MonitorCentral: NSObject, ObservableObject {
 
     @Published private(set) var bluetoothState: CBManagerState = .unknown
     @Published private(set) var discovered: [DiscoveredMonitor] = []
+    /// Measurements of devices that have not shown the moto-monitor marker (yet).
+    private var unidentifiedPreviews: [UUID: BTHomePreview] = [:]
     @Published private(set) var isScanning = false
 
     private var manager: CBCentralManager?
@@ -92,6 +92,7 @@ final class MonitorCentral: NSObject, ObservableObject {
     func startScan() {
         wantsScan = true
         discovered = []
+        unidentifiedPreviews = [:]
         let manager = activate()
         guard manager.state == .poweredOn else { return }
         // The UART service is not advertised, so there is no UUID to filter by.
@@ -138,22 +139,29 @@ extension MonitorCentral: CBCentralManagerDelegate {
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name
         let isMonitor = MonitorAdvertising.isMonitor(
             name: name, manufacturerData: advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data)
-        guard isMonitor || serviceData != nil else { return }
-
         let preview = serviceData.flatMap(BTHomePreview.init(serviceData:))
+        let known = discovered.contains { $0.id == peripheral.identifier }
+        // Only moto-monitors are listed, not every BTHome sensor in range. The
+        // marker and the name come in the scan response, which may arrive after
+        // the measurement: keep that until the board has identified itself.
+        guard isMonitor || known else {
+            if let preview { unidentifiedPreviews[peripheral.identifier] = preview }
+            return
+        }
         if let index = discovered.firstIndex(where: { $0.id == peripheral.identifier }) {
             var entry = discovered[index]
             // The name comes in the scan response and may arrive later.
             if let name { entry.name = name }
-            entry.isMonitor = entry.isMonitor || isMonitor
             entry.rssi = RSSI.intValue
             entry.preview = preview ?? entry.preview
             entry.lastSeen = Date()
             if entry != discovered[index] { discovered[index] = entry }
         } else {
-            discovered.append(DiscoveredMonitor(id: peripheral.identifier, name: name ?? "BTHome-Gerät",
-                                                rssi: RSSI.intValue, isMonitor: isMonitor,
-                                                preview: preview, lastSeen: Date()))
+            discovered.append(DiscoveredMonitor(id: peripheral.identifier, name: name ?? "moto-monitor",
+                                                rssi: RSSI.intValue,
+                                                preview: preview ?? unidentifiedPreviews[peripheral.identifier],
+                                                lastSeen: Date()))
+            unidentifiedPreviews[peripheral.identifier] = nil
         }
     }
 

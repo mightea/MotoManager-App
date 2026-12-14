@@ -191,7 +191,7 @@ fixed marker that does not change:
 
 Scan response budget (31 bytes): name 2 + 20, marker 2 + 4 = 28. The advertisement itself (flags
 and BTHome service data) is unchanged. The app treats a device as a moto-monitor if the marker is
-present **or** the name starts with `moto-monitor`, and still lists other BTHome devices as before.
+present **or** the name starts with `moto-monitor`. Nothing else is listed: other BTHome sensors in range are left out.
 
 ### Application error codes
 

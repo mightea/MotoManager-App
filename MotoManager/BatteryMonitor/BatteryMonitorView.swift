@@ -66,7 +66,7 @@ struct MonitorPairingView: View {
     @ObservedObject private var central = MonitorCentral.shared
 
     private var found: [DiscoveredMonitor] {
-        central.discovered.sorted { ($0.isMonitor ? 1 : 0, $0.rssi) > ($1.isMonitor ? 1 : 0, $1.rssi) }
+        central.discovered.sorted { $0.rssi > $1.rssi }
     }
 
     var body: some View {
@@ -80,7 +80,7 @@ struct MonitorPairingView: View {
             if MockMonitorTransport.isOffered {
                 Section("Simulation") {
                     row(DiscoveredMonitor(id: MockMonitorTransport.demoIdentifier, name: "Demo-Monitor", rssi: -50,
-                                          isMonitor: true, preview: nil, lastSeen: Date()),
+                                          preview: nil, lastSeen: Date()),
                         detail: "Simuliertes Gerät, ohne Bluetooth")
                     .accessibilityIdentifier("monitor.pair.demo")
                 }
@@ -130,7 +130,7 @@ struct MonitorPairingView: View {
     private func row(_ monitor: DiscoveredMonitor, detail: String) -> some View {
         Button { onPick(monitor) } label: {
             HStack {
-                Image(systemName: monitor.isMonitor ? "minus.plus.batteryblock" : "dot.radiowaves.left.and.right")
+                Image(systemName: "minus.plus.batteryblock")
                     .foregroundStyle(Theme.Colors.primary)
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
