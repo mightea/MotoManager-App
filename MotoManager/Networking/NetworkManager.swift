@@ -567,6 +567,14 @@ class NetworkManager {
         return owned
     }
 
+    /// Passes battery-monitor readings on to the server. It drops what
+    /// another relay already reported.
+    func postBatteryReadings(_ readings: [[String: Any]]) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["readings": readings])
+        let request = try makeRequest(path: "/api/telemetry/battery", method: "POST", authorized: true, jsonBody: body)
+        _ = try await performRequest(request)
+    }
+
     func createMaintenance(motorcycleId: Int, record: [String: Any]) async throws {
         let body = try JSONSerialization.data(withJSONObject: record)
         let request = try makeRequest(

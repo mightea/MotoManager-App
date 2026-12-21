@@ -22,7 +22,7 @@ private struct ActiveRecording: Codable {
 /// Links between bikes and boards, and the live connection per bike.
 @MainActor
 final class BatteryMonitorHub: ObservableObject {
-    static let shared = BatteryMonitorHub()
+    static let shared = BatteryMonitorHub(relay: .shared)
 
     @Published private(set) var links: [String: MonitorLink]
 
@@ -30,14 +30,19 @@ final class BatteryMonitorHub: ObservableObject {
     private let defaults: UserDefaults
     private let sessionsRoot: URL
     private let makeTransport: (MonitorLink) -> MonitorTransport
+    /// Where the boards' values go on their way to the server; `nil` in tests.
+    private let relay: BatteryTelemetryRelay?
+    private var isAppActive = false
 
     private static let linksKey = "com.motomanager.batteryMonitor.links"
     private static let recordingKey = "com.motomanager.batteryMonitor.activeRecording"
 
     init(defaults: UserDefaults = .standard,
          sessionsRoot: URL? = nil,
-         makeTransport: ((MonitorLink) -> MonitorTransport)? = nil) {
+         makeTransport: ((MonitorLink) -> MonitorTransport)? = nil,
+         relay: BatteryTelemetryRelay? = nil) {
         self.defaults = defaults
+        self.relay = relay
         self.sessionsRoot = sessionsRoot ?? URL.applicationSupportDirectory.appendingPathComponent("MonitorSessions")
         self.makeTransport = makeTransport ?? { link in
             if link.isDemo { return MockMonitorTransport() }
@@ -49,10 +54,20 @@ final class BatteryMonitorHub: ObservableObject {
 
     /// Motorcycle ids are only unique per server, so the key carries the host.
     static func bikeKey(motorcycleId: Int, server: String? = nil) -> String {
+        "\(serverPrefix(server))\(motorcycleId)"
+    }
+
+    /// What the keys of all bikes of one server start with.
+    static func serverPrefix(_ server: String? = nil) -> String {
         let server = server ?? NetworkManager.shared.baseURL
         let host = URL(string: server)?.host() ?? server
         let safe = host.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : "-" }.joined()
-        return "\(safe)_\(motorcycleId)"
+        return "\(safe)_"
+    }
+
+    /// The motorcycle id a key ends in.
+    static func motorcycleId(ofKey key: String) -> Int? {
+        key.split(separator: "_").last.flatMap { Int($0) }
     }
 
     func link(for key: String) -> MonitorLink? { links[key] }
@@ -62,6 +77,7 @@ final class BatteryMonitorHub: ObservableObject {
         connections[key] = nil
         links[key] = link
         persistLinks()
+        updateListening()
     }
 
     /// Recordings stay on the device.
@@ -70,6 +86,8 @@ final class BatteryMonitorHub: ObservableObject {
         connections[key] = nil
         links[key] = nil
         persistLinks()
+        relay?.forget(bikeKey: key)
+        updateListening()
     }
 
     /// The board was renamed: the link and the open connection carry the new name.
@@ -95,8 +113,55 @@ final class BatteryMonitorHub: ObservableObject {
             bikeName: bikeName, deviceName: link.deviceName, transport: makeTransport(link),
             sessionsDirectory: sessionsDirectory(for: key),
             onRecordingChanged: { [weak self] url in self?.noteRecording(url, key: key, bikeName: bikeName) })
+        if !link.isDemo, let relay, let motorcycleId = Self.motorcycleId(ofKey: key) {
+            connection.onMeasurement = { [weak connection] measurement, date in
+                relay.offer(RelayReading(bikeKey: key, motorcycleId: motorcycleId, recordedAt: date,
+                                         measurement: measurement, deviceName: connection?.deviceName))
+            }
+        }
         connections[key] = connection
         return connection
+    }
+
+    // MARK: Passing values on to the server
+
+    /// Call when the app comes to the front or leaves it. While it is open,
+    /// the linked boards' broadcasts are heard and passed on; what waits
+    /// from earlier goes out.
+    func setAppActive(_ active: Bool) {
+        isAppActive = active
+        updateListening()
+        if active { relay?.uploadSoon() }
+    }
+
+    /// The relay was switched on or off.
+    func relaySettingChanged() { updateListening() }
+
+    private func updateListening() {
+        guard let relay else { return }
+        let hasBoard = links.values.contains { !$0.isDemo }
+        // Only where Bluetooth is already allowed: listening must never be
+        // what makes iOS ask.
+        let listen = isAppActive && relay.isEnabled && hasBoard && MonitorCentral.isAuthorized
+        let central = MonitorCentral.shared
+        if listen {
+            central.onMeasurement = { [weak self] peripheralId, broadcast, rssi in
+                self?.heard(broadcast, from: peripheralId, rssi: rssi)
+            }
+        }
+        central.setListening(listen)
+    }
+
+    private func heard(_ broadcast: BTHomePreview, from peripheralId: UUID, rssi: Int) {
+        guard let relay else { return }
+        let prefix = Self.serverPrefix()
+        for (key, link) in links where link.peripheralId == peripheralId && key.hasPrefix(prefix) {
+            guard let motorcycleId = Self.motorcycleId(ofKey: key),
+                  let reading = RelayReading(bikeKey: key, motorcycleId: motorcycleId, recordedAt: Date(),
+                                             broadcast: broadcast, rssi: rssi, deviceName: link.deviceName)
+            else { continue }
+            relay.offer(reading)
+        }
     }
 
     // MARK: Recording across relaunches
@@ -160,6 +225,8 @@ final class BatteryMonitorConnection: ObservableObject {
     /// The monitor screen is open.
     private var isWatched = false
     private let onRecordingChanged: (URL?) -> Void
+    /// Every measurement of the log stream, with when it arrived.
+    var onMeasurement: ((MonitorMeasurement, Date) -> Void)?
     private let now: () -> Date
 
     init(bikeName: String, deviceName: String, transport: MonitorTransport, sessionsDirectory: URL,
@@ -226,6 +293,7 @@ final class BatteryMonitorConnection: ObservableObject {
         recorder?.write(line: line.raw, at: date)
         if recorder != nil { recordedLineCount += 1 }
         digest.consume(line, at: date)
+        if case .measurement(let measurement) = line.content { onMeasurement?(measurement, date) }
         lines.append(LoggedLine(id: nextLineId, date: date, line: line))
         nextLineId += 1
         if lines.count > Self.lineLimit { lines.removeFirst(lines.count - Self.lineLimit) }

@@ -36,6 +36,9 @@ struct MotoManagerApp: App {
                     if phase == .active {
                         syncEngine.requestSync(motorcycleIds: [])
                     }
+                    // Battery monitors are heard, and their values passed on,
+                    // while the app is open.
+                    BatteryMonitorHub.shared.setAppActive(phase == .active)
                 }
         }
     }

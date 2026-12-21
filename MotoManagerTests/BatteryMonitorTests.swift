@@ -638,3 +638,137 @@ struct MonitorRecordingTests {
             != BatteryMonitorHub.bikeKey(motorcycleId: 39, server: "https://b.example"))
     }
 }
+
+// MARK: - Relay to the server
+
+@MainActor
+struct BatteryTelemetryRelayTests {
+    private final class Sink {
+        var batches: [[RelayReading]] = []
+        var error: Error?
+    }
+
+    private func makeRelay(_ sink: Sink, prefix: String = "server_") -> (BatteryTelemetryRelay, URL) {
+        let suite = "relay-tests-\(UUID().uuidString)"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).json")
+        let relay = BatteryTelemetryRelay(
+            defaults: UserDefaults(suiteName: suite)!, queueURL: url, uploadDelay: .seconds(3600),
+            serverPrefix: { prefix },
+            uploader: { batch in
+                if let error = sink.error { throw error }
+                sink.batches.append(batch)
+            })
+        return (relay, url)
+    }
+
+    private func reading(_ seconds: TimeInterval, running: Bool = false, crank: Double? = nil,
+                         key: String = "server_7") -> RelayReading {
+        var reading = RelayReading(bikeKey: key, motorcycleId: 7,
+                                   recordedAt: Date(timeIntervalSince1970: 1_800_000_000 + seconds), voltage: 12.7)
+        reading.isRunning = running
+        reading.isCharging = running
+        reading.crankMinimum = crank
+        return reading
+    }
+
+    @Test func keepsOneReadingAMinuteAndEveryChangeOfState() {
+        let (relay, _) = makeRelay(Sink())
+        relay.offer(reading(0))
+        relay.offer(reading(10))
+        relay.offer(reading(59))
+        #expect(relay.pendingCount == 1)
+        relay.offer(reading(60))
+        #expect(relay.pendingCount == 2)
+        // The engine starts: news at once, and so is the crank minimum.
+        relay.offer(reading(61, running: true))
+        relay.offer(reading(62, running: true, crank: 9.8))
+        relay.offer(reading(63, running: true, crank: 9.8))
+        #expect(relay.pendingCount == 4)
+        // Another bike has its own minute.
+        relay.offer(reading(64, key: "server_8"))
+        #expect(relay.pendingCount == 5)
+    }
+
+    @Test func sendsWhatWaitsAndKeepsItWhenOffline() async {
+        let sink = Sink()
+        let (relay, url) = makeRelay(sink)
+        relay.offer(reading(0))
+        relay.offer(reading(120, running: true))
+        relay.offer(reading(0, key: "other_3"))
+
+        sink.error = APIError.offline
+        await relay.upload()
+        #expect(relay.pendingCount == 3)
+        #expect(relay.lastSentAt == nil)
+
+        // The queue survives a restart of the app.
+        let (restarted, _) = makeRelay(sink)
+        _ = restarted
+        let stored = try? JSONDecoder().decode([RelayReading].self, from: Data(contentsOf: url))
+        #expect(stored?.count == 3)
+
+        sink.error = nil
+        await relay.upload()
+        #expect(sink.batches.count == 1)
+        #expect(sink.batches.first?.map(\.bikeKey) == ["server_7", "server_7"])
+        // What belongs to another server waits for it.
+        #expect(relay.pendingCount == 1)
+        #expect(relay.lastSentAt != nil)
+    }
+
+    @Test func dropsWhatTheServerRefusesAndNothingWhenSwitchedOff() async {
+        let sink = Sink()
+        let (relay, _) = makeRelay(sink)
+        relay.offer(reading(0))
+        sink.error = APIError.http(status: 404, message: "Motorcycle not found")
+        await relay.upload()
+        #expect(relay.pendingCount == 0)
+
+        relay.isEnabled = false
+        relay.offer(reading(300))
+        #expect(relay.pendingCount == 0)
+    }
+
+    @Test func namesTheBikeInThePayload() {
+        var reading = reading(0, running: true, crank: 9.8)
+        reading.stateOfCharge = 85
+        reading.rssi = -70
+        let payload = reading.payload
+        #expect(payload["motorcycleId"] as? Int == 7)
+        #expect(payload["monitor"] == nil)
+        #expect(payload["source"] as? String == "ios")
+        #expect(payload["recordedAt"] as? String == "2027-01-15T08:00:00Z")
+        #expect(payload["isRunning"] as? Bool == true)
+        #expect(payload["crankMinimum"] as? Double == 9.8)
+        #expect(payload["temperature"] == nil)
+    }
+
+    @Test func readsAllValuesOfABroadcast() throws {
+        // Device info, packet id, 85 %, -3.50 °C, 12.650 V, crank 9.479 V,
+        // low 0, charging 1, cold 1, running 0, safety 0.
+        let data = Data([0x40, 0x00, 0x07, 0x01, 0x55, 0x02, 0xA2, 0xFE, 0x0C, 0x6A, 0x31, 0x0C, 0x07, 0x25,
+                         0x15, 0x00, 0x16, 0x01, 0x18, 0x01, 0x27, 0x00, 0x28, 0x00])
+        let broadcast = try #require(BTHomePreview(serviceData: data))
+        #expect(broadcast.stateOfCharge == 85)
+        #expect(broadcast.temperature == -3.5)
+        #expect(broadcast.voltage == 12.65)
+        #expect(broadcast.crankMinimum == 9.479)
+        #expect(broadcast.isLow == false)
+        #expect(broadcast.isCharging == true)
+        #expect(broadcast.isCold == true)
+        #expect(broadcast.isRunning == false)
+        #expect(broadcast.isOvervoltage == false)
+
+        let reading = try #require(RelayReading(bikeKey: "server_7", motorcycleId: 7, recordedAt: Date(),
+                                                broadcast: broadcast, rssi: -64, deviceName: "moto-monitor A941"))
+        #expect(reading.voltage == 12.65)
+        #expect(reading.rssi == -64)
+    }
+
+    @Test func keysCarryTheMotorcycleId() {
+        let key = BatteryMonitorHub.bikeKey(motorcycleId: 42, server: "https://moto.example.com")
+        #expect(key == "moto-example-com_42")
+        #expect(key.hasPrefix(BatteryMonitorHub.serverPrefix("https://moto.example.com")))
+        #expect(BatteryMonitorHub.motorcycleId(ofKey: key) == 42)
+    }
+}

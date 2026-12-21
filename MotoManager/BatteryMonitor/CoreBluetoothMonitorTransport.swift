@@ -14,12 +14,20 @@ struct DiscoveredMonitor: Identifiable, Equatable {
     var lastSeen: Date
 }
 
-/// The values of an unencrypted BTHome v2 advertisement, for the scan list
-/// ("which of these is my bike?"). Encrypted packets yield `nil`.
+/// The values of an unencrypted BTHome v2 advertisement: for the scan list
+/// ("which of these is my bike?") and for passing them on to the server.
+/// Encrypted packets yield `nil`.
 nonisolated struct BTHomePreview: Equatable, Sendable {
     var voltage: Double?
     var stateOfCharge: Int?
+    var temperature: Double?
+    /// The second voltage object; the board sends 0 V until the first crank.
+    var crankMinimum: Double?
     var isRunning: Bool?
+    var isCharging: Bool?
+    var isLow: Bool?
+    var isCold: Bool?
+    var isOvervoltage: Bool?
 
     /// `serviceData` is the value for UUID 0xFCD2: device info byte, then objects.
     init?(serviceData: Data) {
@@ -38,8 +46,14 @@ nonisolated struct BTHomePreview: Equatable, Sendable {
             let value = bytes[(index + 1)...(index + length)].reversed().reduce(0) { $0 << 8 | Int($1) }
             switch id {
             case 0x01: stateOfCharge = value
+            case 0x02: temperature = Double(Int16(truncatingIfNeeded: value)) / 100
             case 0x0C where voltage == nil: voltage = Double(value) / 1000
+            case 0x0C: crankMinimum = value == 0 ? nil : Double(value) / 1000
+            case 0x15: isLow = value != 0
+            case 0x16: isCharging = value != 0
+            case 0x18: isCold = value != 0
             case 0x27: isRunning = value != 0
+            case 0x28: isOvervoltage = value != 0
             default: break
             }
             index += 1 + length
@@ -63,9 +77,16 @@ final class MonitorCentral: NSObject, ObservableObject {
     private var unidentifiedPreviews: [UUID: BTHomePreview] = [:]
     @Published private(set) var isScanning = false
 
+    /// The user has allowed Bluetooth for the app.
+    static var isAuthorized: Bool { CBCentralManager.authorization == .allowedAlways }
+
     private var manager: CBCentralManager?
     private var transports: [UUID: CoreBluetoothMonitorTransport] = [:]
     private var wantsScan = false
+    /// Scanning without the scan list: only to hear the linked boards.
+    private var wantsListen = false
+    /// Every BTHome measurement heard, with the sender and its signal strength.
+    var onMeasurement: ((UUID, BTHomePreview, Int) -> Void)?
 
     /// Creates the manager if needed.
     @discardableResult
@@ -93,17 +114,37 @@ final class MonitorCentral: NSObject, ObservableObject {
         wantsScan = true
         discovered = []
         unidentifiedPreviews = [:]
-        let manager = activate()
-        guard manager.state == .poweredOn else { return }
-        // The UART service is not advertised, so there is no UUID to filter by.
-        manager.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
-        isScanning = true
+        activate()
+        refreshScan()
     }
 
     func stopScan() {
         wantsScan = false
-        isScanning = false
-        if manager?.state == .poweredOn { manager?.stopScan() }
+        refreshScan()
+    }
+
+    /// Hears the boards' broadcasts while the app is open, so their values
+    /// can be passed on. Only call once Bluetooth is allowed: this creates
+    /// the manager, which is what makes iOS ask.
+    func setListening(_ listening: Bool) {
+        guard listening != wantsListen else { return }
+        wantsListen = listening
+        if listening { activate() }
+        refreshScan()
+    }
+
+    private func refreshScan() {
+        guard let manager, manager.state == .poweredOn else {
+            isScanning = false
+            return
+        }
+        if wantsScan || wantsListen {
+            // The UART service is not advertised, so there is no UUID to filter by.
+            manager.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+        } else {
+            manager.stopScan()
+        }
+        isScanning = wantsScan
     }
 
     // MARK: Transports
@@ -121,8 +162,7 @@ final class MonitorCentral: NSObject, ObservableObject {
 extension MonitorCentral: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         bluetoothState = central.state
-        if central.state == .poweredOn, wantsScan { startScan() }
-        if central.state != .poweredOn { isScanning = false }
+        refreshScan()
         transports.values.forEach { $0.bluetoothStateChanged() }
     }
 
@@ -140,6 +180,9 @@ extension MonitorCentral: CBCentralManagerDelegate {
         let isMonitor = MonitorAdvertising.isMonitor(
             name: name, manufacturerData: advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data)
         let preview = serviceData.flatMap(BTHomePreview.init(serviceData:))
+        if let preview { onMeasurement?(peripheral.identifier, preview, RSSI.intValue) }
+        // The list is only kept while the user is picking a board.
+        guard wantsScan else { return }
         let known = discovered.contains { $0.id == peripheral.identifier }
         // Only moto-monitors are listed, not every BTHome sensor in range. The
         // marker and the name come in the scan response, which may arrive after

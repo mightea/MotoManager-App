@@ -30,7 +30,8 @@ struct BatteryMonitorView: View {
         NavigationStack {
             Group {
                 if let connection = hub.connection(for: key, bikeName: bikeName) {
-                    MonitorDashboard(connection: connection, onRename: { hub.renameDevice(for: key, to: $0) }) {
+                    MonitorDashboard(connection: connection, isDemo: hub.link(for: key)?.isDemo ?? false,
+                                     onRename: { hub.renameDevice(for: key, to: $0) }) {
                         hub.removeLink(for: key)
                     }
                 } else {
@@ -150,6 +151,9 @@ struct MonitorPairingView: View {
 
 struct MonitorDashboard: View {
     @ObservedObject var connection: BatteryMonitorConnection
+    /// The simulated board: its values are not passed on to the server.
+    var isDemo = false
+    @ObservedObject private var relay = BatteryTelemetryRelay.shared
     var onRename: (String) -> Void = { _ in }
     let onUnlink: () -> Void
 
@@ -166,6 +170,7 @@ struct MonitorDashboard: View {
             recordingSection
             if !connection.digest.traces.isEmpty { cranksSection }
             logSection
+            if !isDemo { relaySection }
             deviceSection
         }
         .scrollContentBackground(.hidden)
@@ -352,6 +357,33 @@ struct MonitorDashboard: View {
             }
             .accessibilityIdentifier("monitor.log")
         }
+    }
+
+    private var relaySection: some View {
+        Section {
+            Toggle("Messwerte an MotoManager senden", isOn: $relay.isEnabled)
+                .onChange(of: relay.isEnabled) { BatteryMonitorHub.shared.relaySettingChanged() }
+                .accessibilityIdentifier("monitor.relay")
+        } header: {
+            Text("Verlauf")
+        } footer: {
+            Text(relayStatus)
+        }
+    }
+
+    private var relayStatus: String {
+        guard relay.isEnabled else {
+            return "Die Werte bleiben auf diesem iPhone. Der Verlauf in MotoManager füllt sich dann nur über "
+                + "ein anderes Relais."
+        }
+        var text = "Solange die App geöffnet ist oder der Monitor verbunden ist, gehen Spannung, Ladezustand "
+            + "und Zustand an deinen MotoManager-Server."
+        if relay.pendingCount > 0 {
+            text += " \(relay.pendingCount) Messwerte warten auf eine Verbindung."
+        } else if let sent = relay.lastSentAt {
+            text += " Zuletzt gesendet: \(sent.formatted(date: .abbreviated, time: .shortened))."
+        }
+        return text
     }
 
     private var deviceSection: some View {
