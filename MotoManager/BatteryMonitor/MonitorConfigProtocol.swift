@@ -12,6 +12,10 @@ nonisolated enum MonitorUUID {
     /// Board to phone (notify).
     static let uartTX = "6E400003-B5A3-F393-E0A9-E50E24DCCA9E"
 
+    /// MCUmgr SMP, Zephyr's firmware update service, and its one characteristic.
+    static let smpService = "8D53DC1D-1DB7-4CD3-868B-8A527460AA84"
+    static let smpCharacteristic = "DA2E7828-FBCE-4E01-AE9E-261174997C48"
+
     static let configService = "56490001-50B3-4DA8-88E5-C850F346BCE1"
     static let deviceInfo = "56490002-50B3-4DA8-88E5-C850F346BCE1"
     static let settings = "56490003-50B3-4DA8-88E5-C850F346BCE1"

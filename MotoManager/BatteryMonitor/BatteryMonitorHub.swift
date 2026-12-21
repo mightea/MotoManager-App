@@ -25,6 +25,8 @@ final class BatteryMonitorHub: ObservableObject {
     static let shared = BatteryMonitorHub(relay: .shared)
 
     @Published private(set) var links: [String: MonitorLink]
+    /// The last values heard per bike since the app started.
+    @Published private(set) var latest: [String: BatterySnapshot] = [:]
 
     private var connections: [String: BatteryMonitorConnection] = [:]
     private let defaults: UserDefaults
@@ -85,6 +87,7 @@ final class BatteryMonitorHub: ObservableObject {
         connections[key]?.shutDown()
         connections[key] = nil
         links[key] = nil
+        latest[key] = nil
         persistLinks()
         relay?.forget(bikeKey: key)
         updateListening()
@@ -113,10 +116,12 @@ final class BatteryMonitorHub: ObservableObject {
             bikeName: bikeName, deviceName: link.deviceName, transport: makeTransport(link),
             sessionsDirectory: sessionsDirectory(for: key),
             onRecordingChanged: { [weak self] url in self?.noteRecording(url, key: key, bikeName: bikeName) })
-        if !link.isDemo, let relay, let motorcycleId = Self.motorcycleId(ofKey: key) {
-            connection.onMeasurement = { [weak connection] measurement, date in
-                relay.offer(RelayReading(bikeKey: key, motorcycleId: motorcycleId, recordedAt: date,
-                                         measurement: measurement, deviceName: connection?.deviceName))
+        if let motorcycleId = Self.motorcycleId(ofKey: key) {
+            let passesOn = !link.isDemo
+            connection.onMeasurement = { [weak self, weak connection] measurement, date in
+                self?.note(RelayReading(bikeKey: key, motorcycleId: motorcycleId, recordedAt: date,
+                                        measurement: measurement, deviceName: connection?.deviceName),
+                           passOn: passesOn)
             }
         }
         connections[key] = connection
@@ -134,15 +139,22 @@ final class BatteryMonitorHub: ObservableObject {
         if active { relay?.uploadSoon() }
     }
 
-    /// The relay was switched on or off.
-    func relaySettingChanged() { updateListening() }
+    /// Keeps the values for the summary and hands them to the relay.
+    private func note(_ reading: RelayReading, passOn: Bool) {
+        let snapshot = BatterySnapshot(reading)
+        // Only what changes the summary: a board sends every second on a ride.
+        if latest[reading.bikeKey].map({ !$0.showsSame(as: snapshot) }) ?? true {
+            latest[reading.bikeKey] = snapshot
+        }
+        if passOn { relay?.offer(reading) }
+    }
 
     private func updateListening() {
-        guard let relay else { return }
+        guard relay != nil else { return }
         let hasBoard = links.values.contains { !$0.isDemo }
         // Only where Bluetooth is already allowed: listening must never be
         // what makes iOS ask.
-        let listen = isAppActive && relay.isEnabled && hasBoard && MonitorCentral.isAuthorized
+        let listen = isAppActive && hasBoard && MonitorCentral.isAuthorized
         let central = MonitorCentral.shared
         if listen {
             central.onMeasurement = { [weak self] peripheralId, broadcast, rssi in
@@ -153,14 +165,13 @@ final class BatteryMonitorHub: ObservableObject {
     }
 
     private func heard(_ broadcast: BTHomePreview, from peripheralId: UUID, rssi: Int) {
-        guard let relay else { return }
         let prefix = Self.serverPrefix()
         for (key, link) in links where link.peripheralId == peripheralId && key.hasPrefix(prefix) {
             guard let motorcycleId = Self.motorcycleId(ofKey: key),
                   let reading = RelayReading(bikeKey: key, motorcycleId: motorcycleId, recordedAt: Date(),
                                              broadcast: broadcast, rssi: rssi, deviceName: link.deviceName)
             else { continue }
-            relay.offer(reading)
+            note(reading, passOn: true)
         }
     }
 

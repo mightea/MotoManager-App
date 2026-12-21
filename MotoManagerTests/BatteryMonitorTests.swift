@@ -772,3 +772,177 @@ struct BatteryTelemetryRelayTests {
         #expect(BatteryMonitorHub.motorcycleId(ofKey: key) == 42)
     }
 }
+
+// MARK: - Summary
+
+@MainActor
+struct BatteryStatusTests {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func snapshot(ago: TimeInterval = 60, _ change: (inout BatterySnapshot) -> Void = { _ in }) -> BatterySnapshot {
+        var snapshot = BatterySnapshot(recordedAt: now.addingTimeInterval(-ago), voltage: 12.7)
+        snapshot.stateOfCharge = 100
+        snapshot.isRunning = false
+        snapshot.isCharging = false
+        change(&snapshot)
+        return snapshot
+    }
+
+    @Test func namesTheWorstFindingFirstLikeTheWebapp() {
+        #expect(BatteryStatus(nil, now: now).label == "Noch keine Messwerte")
+        #expect(BatteryStatus(snapshot(), now: now) == BatteryStatus(label: "Geparkt", tone: .good))
+        #expect(BatteryStatus(snapshot { $0.isCharging = true }, now: now).label == "Am Ladegerät")
+        #expect(BatteryStatus(snapshot { $0.isRunning = true; $0.isCharging = true }, now: now).label == "Motor läuft")
+        #expect(BatteryStatus(snapshot { $0.stateOfCharge = 60 }, now: now)
+            == BatteryStatus(label: "Ladegerät anschliessen", tone: .warning))
+        #expect(BatteryStatus(snapshot { $0.isLow = true; $0.isCold = true }, now: now).label == "Batterie schwach")
+        #expect(BatteryStatus(snapshot { $0.isOvervoltage = true; $0.isLow = true }, now: now).tone == .bad)
+        // Old values are not judged.
+        #expect(BatteryStatus(snapshot(ago: 7200) { $0.isLow = true }, now: now)
+            == BatteryStatus(label: "Kein Signal", tone: .neutral))
+    }
+
+    @Test func readsTheServersLatestReading() throws {
+        let json = #"{"monitor":{"id":1},"latest":{"id":9,"recordedAt":"2026-12-21T21:05:38Z","voltage":13.628,"#
+            + #""stateOfCharge":100,"temperature":8.75,"isRunning":false,"isCharging":true,"isLow":null,"source":"homeAssistant"},"readings":[]}"#
+        let battery = try JSONDecoder().decode(ServerBattery.self, from: Data(json.utf8))
+        let snapshot = try #require(battery.latest?.snapshot)
+        #expect(snapshot.voltage == 13.628)
+        #expect(snapshot.isCharging == true)
+        #expect(snapshot.isLow == nil)
+        #expect(snapshot.recordedAt == Date(timeIntervalSince1970: 1_797_887_138))
+        let none = try JSONDecoder().decode(ServerBattery.self, from: Data(#"{"monitor":null,"latest":null}"#.utf8))
+        #expect(none.latest == nil)
+    }
+}
+
+// MARK: - Firmware update
+
+@MainActor
+struct MonitorFirmwareTests {
+    /// An MCUboot image: header with version 0.3.1, then filler.
+    private func image(size: Int = 5000, version: [UInt8] = [0, 3, 1, 0]) throws -> FirmwareImage {
+        var data = Data(FirmwareImage.magic)
+        data.append(Data(repeating: 0, count: 16))
+        data.append(Data(version))
+        data.append(Data((0..<(size - data.count)).map { UInt8(truncatingIfNeeded: $0 &* 7) }))
+        return try FirmwareImage(data: data, name: "zephyr.signed.bin")
+    }
+
+    private func connectedBoard() -> MockMonitorTransport {
+        let board = MockMonitorTransport(measurementInterval: nil)
+        board.restartDelay = .milliseconds(50)
+        board.start()
+        return board
+    }
+
+    private func finish(_ updater: MonitorFirmwareUpdater) async {
+        for _ in 0..<400 where updater.phase.isBusy || updater.phase == .idle {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
+    @Test func cborRoundTripsWhatSmpUses() throws {
+        let value = CBORValue.map([
+            "off": .unsigned(70000), "rc": .negative(-3), "data": .bytes(Data([1, 2, 3])),
+            "images": .array([.map(["slot": .unsigned(1), "active": .bool(true), "version": .text("0.3.1")])]),
+            "none": .null,
+        ])
+        #expect(try CBOR.decode(CBOR.encode(value)) == value)
+        // {"off": 300} as any CBOR encoder writes it.
+        #expect(CBOR.encode([("off", .unsigned(300))]) == Data([0xA1, 0x63, 0x6F, 0x66, 0x66, 0x19, 0x01, 0x2C]))
+        // An indefinite-length map, as Zephyr's encoder may send it.
+        #expect(try CBOR.decode(Data([0xBF, 0x62, 0x72, 0x63, 0x00, 0xFF])) == .map(["rc": .unsigned(0)]))
+        #expect(throws: CBOR.DecodeError.self) { try CBOR.decode(Data([0xA1, 0x63, 0x6F])) }
+    }
+
+    @Test func framesCarryTheirLength() throws {
+        let frame = SMP.frame(.write, group: SMP.groupImage, command: SMP.commandImageUpload, sequence: 7,
+                              payload: Data(repeating: 0xAA, count: 300))
+        #expect([UInt8](frame.prefix(8)) == [2, 0, 0x01, 0x2C, 0, 1, 7, 1])
+        #expect(SMP.frameLength(of: frame.prefix(8)) == 308)
+        #expect(SMP.frameLength(of: frame.prefix(5)) == nil)
+    }
+
+    @Test func readsVersionFromAnImageAndRefusesOtherFiles() throws {
+        #expect(try image(version: [1, 2, 0x34, 0x12]).version == "1.2.4660")
+        #expect(throws: FirmwareImage.Problem.notAnImage) {
+            try FirmwareImage(data: Data(repeating: 0x3A, count: 400), name: "zephyr.hex")
+        }
+        #expect(throws: FirmwareImage.Problem.tooSmall) { try FirmwareImage(data: Data([0x3D, 0xB8]), name: "x") }
+    }
+
+    @Test func installsTestsAndConfirmsANewImage() async throws {
+        let board = connectedBoard()
+        let updater = MonitorFirmwareUpdater(transport: board, restartTimeout: .seconds(5), restartGrace: .milliseconds(400))
+        await updater.load()
+        #expect(updater.isSupported == true)
+        #expect(updater.slots.map(\.version) == ["0.2.0"])
+
+        let image = try image()
+        updater.install(image)
+        await finish(updater)
+
+        #expect(updater.phase == .done(version: "0.3.1"))
+        #expect(board.runningImage.version == "0.3.1")
+        #expect(board.runningImage.confirmed)
+        // Every piece fitted one write, and the old image is kept as the spare.
+        #expect(board.spareImage?.version == "0.2.0")
+        #expect(updater.slots.first { $0.isActive }?.isConfirmed == true)
+        // The device info follows the image.
+        #expect(try await MonitorConfigClient(transport: board).deviceInfo().firmwareVersion == "0.3.1")
+    }
+
+    @Test func reportsABoardThatKeepsTheOldImage() async throws {
+        let board = connectedBoard()
+        board.bootsNewImage = false
+        let updater = MonitorFirmwareUpdater(transport: board, restartTimeout: .seconds(5), restartGrace: .milliseconds(400))
+        updater.install(try image())
+        await finish(updater)
+        #expect(updater.phase == .failed(FirmwareUpdateError.wrongImageRunning.localizedDescription))
+        #expect(board.runningImage.version == "0.2.0")
+    }
+
+    @Test func reportsABoardThatDoesNotComeBack() async throws {
+        let board = connectedBoard()
+        board.returnsAfterReset = false
+        let updater = MonitorFirmwareUpdater(transport: board, restartTimeout: .milliseconds(600))
+        updater.install(try image(size: 600))
+        await finish(updater)
+        #expect(updater.phase == .failed(FirmwareUpdateError.didNotReturn.localizedDescription))
+    }
+
+    @Test func saysWhenTheFirmwareHasNoUpdateService() async {
+        let board = connectedBoard()
+        board.hasUpdateService = false
+        let updater = MonitorFirmwareUpdater(transport: board)
+        await updater.load()
+        #expect(updater.isSupported == false)
+    }
+}
+
+@MainActor
+struct ServerFirmwareTests {
+    @Test func comparesVersionsByNumber() {
+        #expect(FirmwareVersion.isNewer("0.10.0", than: "0.9.3"))
+        #expect(FirmwareVersion.isNewer("0.2.8", than: "0.2.7"))
+        #expect(!FirmwareVersion.isNewer("0.2.8", than: "0.2.8.0"))
+        #expect(!FirmwareVersion.isNewer("0.2.7", than: "1.0"))
+        #expect(FirmwareVersion.isSame("0.2.8", "0.2.8.12"))
+    }
+
+    @Test func readsTheServersListAndChecksADownload() throws {
+        var data = Data(FirmwareImage.magic)
+        data.append(Data(repeating: 0, count: 16))
+        data.append(Data([0, 3, 1, 0]))
+        data.append(Data(repeating: 0x5A, count: 200))
+        let sum = try FirmwareImage(data: data, name: "x").sha256.map { String(format: "%02x", $0) }.joined()
+        let json = #"[{"id":4,"hardware":0,"version":"0.3.1","fileName":"zephyr.signed.bin","size":224,"#
+            + #""sha256":"\#(sum)","notes":null,"createdAt":"2026-12-21T22:00:00Z"}]"#
+        let firmware = try #require(try JSONDecoder().decode([ServerFirmware].self, from: Data(json.utf8)).first)
+        #expect(firmware.version == "0.3.1")
+        #expect(try firmware.image(from: data).version == "0.3.1")
+        // A download that lost a byte is not installed.
+        #expect(throws: FirmwareUpdateError.damagedDownload) { try firmware.image(from: data.dropLast()) }
+    }
+}

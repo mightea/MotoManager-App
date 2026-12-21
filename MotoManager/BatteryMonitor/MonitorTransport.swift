@@ -31,6 +31,8 @@ nonisolated enum MonitorError: Error, Equatable, LocalizedError {
     case configurationUnavailable
     /// The board has the configuration service, but cannot be renamed.
     case nameUnavailable
+    /// The board's firmware has no update service.
+    case updateUnavailable
     /// The board wants an encrypted link and did not accept pairing now.
     case pairingRequired
     /// The phone still has a bond the board has deleted.
@@ -48,6 +50,8 @@ nonisolated enum MonitorError: Error, Equatable, LocalizedError {
             "Diese Firmware lässt sich noch nicht konfigurieren."
         case .nameUnavailable:
             "Diese Firmware kann dem Monitor noch keinen Namen geben."
+        case .updateUnavailable:
+            "Diese Firmware lässt sich noch nicht über Bluetooth aktualisieren."
         case .pairingRequired:
             "Der Monitor muss zuerst mit diesem iPhone gekoppelt werden. Sicherung ziehen und wieder "
                 + "einsetzen, dann innerhalb von 60 Sekunden erneut verbinden."
@@ -90,6 +94,13 @@ protocol MonitorTransport: AnyObject {
 
     func read(_ characteristic: MonitorConfigCharacteristic) async throws -> Data
     func write(_ data: Data, to characteristic: MonitorConfigCharacteristic) async throws
+
+    /// Firmware update (MCUmgr SMP): sends one request frame and returns the
+    /// whole answer frame. Throws `updateUnavailable` if the board has no
+    /// update service.
+    func smpRequest(_ frame: Data) async throws -> Data
+    /// The most bytes one request frame may have.
+    var smpWriteLimit: Int { get }
 }
 
 /// The configuration service in app terms, on top of any transport.

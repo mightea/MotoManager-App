@@ -567,6 +567,22 @@ class NetworkManager {
         return owned
     }
 
+    /// The latest battery values the server has for a bike, whoever
+    /// reported them; `nil` if it has none.
+    func fetchBatterySnapshot(motorcycleId: Int) async throws -> BatterySnapshot? {
+        let battery: ServerBattery = try await get("/api/motorcycles/\(motorcycleId)/battery?days=1")
+        return battery.latest?.snapshot
+    }
+
+    /// The firmware images the server has for a board variant, newest first.
+    func fetchMonitorFirmware(hardware: Int) async throws -> [ServerFirmware] {
+        try await get("/api/battery-firmware?hardware=\(hardware)")
+    }
+
+    func downloadMonitorFirmware(id: Int) async throws -> Data {
+        try await fetchBlob(url: "/api/battery-firmware/\(id)/download")
+    }
+
     /// Passes battery-monitor readings on to the server. It drops what
     /// another relay already reported.
     func postBatteryReadings(_ readings: [[String: Any]]) async throws {

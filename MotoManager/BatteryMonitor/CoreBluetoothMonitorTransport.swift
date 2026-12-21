@@ -241,6 +241,13 @@ final class CoreBluetoothMonitorTransport: NSObject, MonitorTransport {
     private var configCharacteristics: [MonitorConfigCharacteristic: CBCharacteristic] = [:]
     private var configDiscovered = false
     private var retry: Task<Void, Never>?
+    private var smpCharacteristic: CBCharacteristic?
+    /// The service list has arrived, so a missing update service is known.
+    private var servicesDiscovered = false
+    private var hasSmpService = false
+    private var smpPending: CheckedContinuation<Data, Error>?
+    private var smpBuffer = Data()
+    private var smpTimeout: Task<Void, Never>?
 
     /// One request at a time per characteristic.
     private var pendingReads: [CBUUID: CheckedContinuation<Data, Error>] = [:]
@@ -310,7 +317,8 @@ final class CoreBluetoothMonitorTransport: NSObject, MonitorTransport {
 
     func didConnect() {
         guard let peripheral else { return }
-        peripheral.discoverServices([CBUUID(string: MonitorUUID.uartService), CBUUID(string: MonitorUUID.configService)])
+        peripheral.discoverServices([CBUUID(string: MonitorUUID.uartService), CBUUID(string: MonitorUUID.configService),
+                                     CBUUID(string: MonitorUUID.smpService)])
     }
 
     func didDisconnect(error: Error?) {
@@ -336,6 +344,13 @@ final class CoreBluetoothMonitorTransport: NSObject, MonitorTransport {
         logCharacteristic = nil
         configCharacteristics = [:]
         configDiscovered = false
+        smpCharacteristic = nil
+        servicesDiscovered = false
+        hasSmpService = false
+        smpTimeout?.cancel()
+        smpPending?.resume(throwing: error)
+        smpPending = nil
+        smpBuffer = Data()
         pendingReads.values.forEach { $0.resume(throwing: error) }
         pendingReads = [:]
         pendingWrites.values.forEach { $0.resume(throwing: error) }
@@ -370,6 +385,43 @@ final class CoreBluetoothMonitorTransport: NSObject, MonitorTransport {
             pendingWrites[target.uuid] = continuation
             peripheral.writeValue(data, for: target, type: .withResponse)
         }
+    }
+
+    // MARK: Firmware update
+
+    var smpWriteLimit: Int {
+        peripheral?.maximumWriteValueLength(for: .withoutResponse) ?? 20
+    }
+
+    func smpRequest(_ frame: Data) async throws -> Data {
+        guard state == .connected, let peripheral else { throw MonitorError.notConnected }
+        guard let target = smpCharacteristic else {
+            throw servicesDiscovered && !hasSmpService ? MonitorError.updateUnavailable : MonitorError.notConnected
+        }
+        guard smpPending == nil else { throw MonitorError.other("Anfrage läuft bereits.") }
+        smpBuffer = Data()
+        smpTimeout = Task { [weak self] in
+            // The first piece of an upload erases the slot, which takes a while.
+            try? await Task.sleep(for: Self.requestTimeout)
+            guard !Task.isCancelled, let self else { return }
+            self.smpPending?.resume(throwing: MonitorError.timeout)
+            self.smpPending = nil
+        }
+        defer { smpTimeout?.cancel() }
+        return try await withCheckedThrowingContinuation { continuation in
+            smpPending = continuation
+            peripheral.writeValue(frame, for: target, type: .withoutResponse)
+        }
+    }
+
+    /// An answer may come in several notifications; its header says how long it is.
+    private func smpReceived(_ data: Data) {
+        guard smpPending != nil else { return }
+        smpBuffer.append(data)
+        guard let length = SMP.frameLength(of: smpBuffer), smpBuffer.count >= length else { return }
+        smpPending?.resume(returning: smpBuffer.prefix(length))
+        smpPending = nil
+        smpBuffer = Data()
     }
 
     private func target(_ characteristic: MonitorConfigCharacteristic) throws -> (CBPeripheral, CBCharacteristic) {
@@ -424,6 +476,8 @@ extension CoreBluetoothMonitorTransport: CBPeripheralDelegate {
         if !(peripheral.services ?? []).contains(where: { $0.uuid == CBUUID(string: MonitorUUID.configService) }) {
             configDiscovered = true // looked, and it is not there
         }
+        hasSmpService = (peripheral.services ?? []).contains { $0.uuid == CBUUID(string: MonitorUUID.smpService) }
+        servicesDiscovered = true
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
@@ -435,6 +489,10 @@ extension CoreBluetoothMonitorTransport: CBPeripheralDelegate {
             }
             for known in MonitorConfigCharacteristic.allCases where characteristic.uuid == CBUUID(string: known.uuid) {
                 configCharacteristics[known] = characteristic
+            }
+            if characteristic.uuid == CBUUID(string: MonitorUUID.smpCharacteristic) {
+                smpCharacteristic = characteristic
+                peripheral.setNotifyValue(true, for: characteristic)
             }
         }
         if service.uuid == CBUUID(string: MonitorUUID.configService) { configDiscovered = true }
@@ -454,6 +512,10 @@ extension CoreBluetoothMonitorTransport: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         if characteristic.uuid == CBUUID(string: MonitorUUID.uartTX) {
             if let value = characteristic.value, error == nil { onEvent?(.log(value)) }
+            return
+        }
+        if characteristic.uuid == CBUUID(string: MonitorUUID.smpCharacteristic) {
+            if let value = characteristic.value, error == nil { smpReceived(value) }
             return
         }
         guard let continuation = pendingReads.removeValue(forKey: characteristic.uuid) else { return }

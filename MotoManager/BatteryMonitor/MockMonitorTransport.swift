@@ -200,6 +200,113 @@ final class MockMonitorTransport: MonitorTransport {
         String(format: "%\(width)d.%03d", millivolts / 1000, millivolts % 1000)
     }
 
+    // MARK: - Firmware update
+
+    /// The simulated firmware has the update service.
+    var hasUpdateService = true
+    /// After a reset the board comes back; `false` simulates one that does not.
+    var returnsAfterReset = true
+    /// The new image boots; `false` simulates MCUboot refusing it.
+    var bootsNewImage = true
+    var restartDelay: Duration = .milliseconds(1200)
+    var smpWriteLimit = 244
+
+    struct MockImage: Equatable {
+        var version: String
+        var hash: Data
+        var confirmed: Bool
+    }
+    private(set) var runningImage = MockImage(version: "0.2.0", hash: Data(repeating: 0xA0, count: 32), confirmed: true)
+    private(set) var spareImage: MockImage?
+    private(set) var pendingHash: Data?
+    private var uploadBuffer = Data()
+    private var uploadLength = 0
+
+    func smpRequest(_ frame: Data) async throws -> Data {
+        guard state == .connected else { throw MonitorError.notConnected }
+        guard hasUpdateService else { throw MonitorError.updateUnavailable }
+        guard frame.count >= SMP.headerLength, frame.count <= smpWriteLimit else {
+            throw MonitorError.other("Ungültige Anfrage.")
+        }
+        let header = [UInt8](frame.prefix(SMP.headerLength))
+        let group = UInt16(header[4]) << 8 | UInt16(header[5])
+        let command = header[7]
+        let isWrite = header[0] == SMP.Operation.write.rawValue
+        let request = (try? SMP.payload(of: frame)) ?? .map([:])
+        var answer: [(String, CBORValue)] = [("rc", .unsigned(0))]
+
+        switch (group, command) {
+        case (SMP.groupImage, SMP.commandImageUpload):
+            guard case .bytes(let data)? = request["data"], let offset = request["off"]?.intValue else {
+                answer = [("rc", .unsigned(3))]
+                break
+            }
+            if offset == 0 {
+                uploadBuffer = Data()
+                uploadLength = request["len"]?.intValue ?? 0
+            }
+            guard offset == uploadBuffer.count else {
+                answer.append(("off", .unsigned(UInt64(uploadBuffer.count))))
+                break
+            }
+            uploadBuffer.append(data)
+            answer.append(("off", .unsigned(UInt64(uploadBuffer.count))))
+            if uploadBuffer.count >= uploadLength, let image = try? FirmwareImage(data: uploadBuffer, name: "") {
+                spareImage = MockImage(version: image.version, hash: image.sha256, confirmed: false)
+            }
+        case (SMP.groupImage, SMP.commandImageState):
+            if isWrite {
+                if request["confirm"] == .bool(true) {
+                    runningImage.confirmed = true
+                } else if case .bytes(let hash)? = request["hash"], hash == spareImage?.hash {
+                    pendingHash = hash
+                } else {
+                    answer = [("rc", .unsigned(5))]
+                    break
+                }
+            }
+            answer = [("images", .array(slots()))]
+        case (SMP.groupOS, SMP.commandReset):
+            restart()
+        default:
+            answer = [("rc", .unsigned(8))]
+        }
+        let operation: SMP.Operation = isWrite ? .writeResponse : .readResponse
+        return SMP.frame(operation, group: group, command: command, sequence: header[6], payload: CBOR.encode(answer))
+    }
+
+    private func slots() -> [CBORValue] {
+        func slot(_ index: UInt64, _ image: MockImage, active: Bool) -> CBORValue {
+            .map(["slot": .unsigned(index), "version": .text(image.version), "hash": .bytes(image.hash),
+                  "active": .bool(active), "confirmed": .bool(image.confirmed),
+                  "pending": .bool(!active && image.hash == pendingHash), "bootable": .bool(true)])
+        }
+        var result = [slot(0, runningImage, active: true)]
+        if let spareImage { result.append(slot(1, spareImage, active: false)) }
+        return result
+    }
+
+    /// What MCUboot does at a reset: an image marked for a test boot is
+    /// swapped in; one that ran unconfirmed is swapped back.
+    private func restart() {
+        set(.searching)
+        if let spare = spareImage, spare.hash == pendingHash, bootsNewImage {
+            spareImage = runningImage
+            runningImage = spare
+        } else if !runningImage.confirmed, let spare = spareImage {
+            spareImage = runningImage
+            runningImage = spare
+        }
+        pendingHash = nil
+        startedAt = Date()
+        guard returnsAfterReset else { return }
+        Task { [weak self, restartDelay] in
+            try? await Task.sleep(for: restartDelay)
+            guard let self, self.state == .searching else { return }
+            self.set(.connected)
+        }
+    }
+
     // MARK: - Configuration service
 
     func read(_ characteristic: MonitorConfigCharacteristic) async throws -> Data {
@@ -256,7 +363,8 @@ final class MockMonitorTransport: MonitorTransport {
         var writer = ByteWriter()
         writer.u8(MonitorDeviceInfo.protocolVersion)
         writer.u8(MonitorSettings.version)
-        writer.u8(0); writer.u8(2); writer.u8(0)        // firmware 0.2.0
+        let version = runningImage.version.split(separator: ".").map { UInt8($0) ?? 0 } + [0, 0, 0]
+        writer.u8(Int(version[0])); writer.u8(Int(version[1])); writer.u8(Int(version[2]))
         writer.u8(0)                                    // DK with test board
         writer.u32(0x203F_5BD0)
         writer.u32(1 << 3)                              // power-on reset

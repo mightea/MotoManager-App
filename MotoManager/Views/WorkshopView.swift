@@ -25,6 +25,7 @@ struct WorkshopView: View {
     @State private var editingDetail: SDMotorcycleDetail?
     @State private var showingTirePressure = false
     @State private var showingBatteryMonitor = false
+    @State private var serverBattery: BatterySnapshot?
     @ObservedObject private var monitorHub = BatteryMonitorHub.shared
     @State private var showingDocumentImporter = false
     @State private var isUploadingDocument = false
@@ -415,26 +416,24 @@ struct WorkshopView: View {
     // MARK: - Battery monitor (moto-monitor board over Bluetooth)
 
     private var batteryMonitorSection: some View {
-        let link = monitorHub.link(for: BatteryMonitorHub.bikeKey(motorcycleId: viewModel.motorcycle.id))
+        let key = BatteryMonitorHub.bikeKey(motorcycleId: viewModel.motorcycle.id)
+        // What was heard here or what the server has, whichever is newer.
+        let snapshot = [monitorHub.latest[key], serverBattery]
+            .compactMap { $0 }
+            .max { $0.recordedAt < $1.recordedAt }
         return Section {
             Button { showingBatteryMonitor = true } label: {
-                HStack {
-                    Label(link == nil ? "Monitor verbinden" : "Live-Werte und Protokoll",
-                          systemImage: "minus.plus.batteryblock")
-                        .scaledFont(13, weight: .semibold)
-                    Spacer()
-                    if let link {
-                        Text(link.deviceName)
-                            .scaledFont(13, weight: .medium)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .contentShape(Rectangle())
+                BatterySummaryRow(snapshot: snapshot, isLinked: monitorHub.link(for: key) != nil)
+                    .contentShape(Rectangle())
             }
             .tint(Theme.Colors.primary)
             .accessibilityIdentifier("workshop.batteryMonitor")
         } header: {
-            sectionHeader("Batteriemonitor")
+            sectionHeader("Batterie")
+        }
+        .task(id: viewModel.motorcycle.id) {
+            serverBattery = nil
+            serverBattery = try? await NetworkManager.shared.fetchBatterySnapshot(motorcycleId: viewModel.motorcycle.id)
         }
     }
 

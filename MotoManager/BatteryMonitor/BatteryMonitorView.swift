@@ -15,8 +15,9 @@ enum MonitorFormat {
     }
 }
 
-/// The battery monitor of one bike: link a board, watch its values and log,
-/// record a ride, configure the board. Opened as a sheet from the Technik tab.
+/// The battery monitor of one bike: link a board and watch its values.
+/// Configuration, recordings and the log are one level down, in
+/// `MonitorSettingsView`. Opened as a sheet from the Technik tab.
 struct BatteryMonitorView: View {
     let motorcycle: Motorcycle
 
@@ -153,13 +154,8 @@ struct MonitorDashboard: View {
     @ObservedObject var connection: BatteryMonitorConnection
     /// The simulated board: its values are not passed on to the server.
     var isDemo = false
-    @ObservedObject private var relay = BatteryTelemetryRelay.shared
     var onRename: (String) -> Void = { _ in }
     let onUnlink: () -> Void
-
-    @State private var showingConfig = false
-    @State private var confirmingUnlink = false
-    @State private var pendingDelete: MonitorSessionFile?
 
     private var measurement: MonitorMeasurement? { connection.digest.latest }
 
@@ -167,32 +163,17 @@ struct MonitorDashboard: View {
         List {
             connectionSection
             liveSection
-            recordingSection
             if !connection.digest.traces.isEmpty { cranksSection }
-            logSection
-            if !isDemo { relaySection }
-            deviceSection
+            Section {
+                NavigationLink {
+                    MonitorSettingsView(connection: connection, isDemo: isDemo, onRename: onRename, onUnlink: onUnlink)
+                } label: {
+                    Label("Einstellungen und Diagnose", systemImage: "gearshape")
+                }
+                .accessibilityIdentifier("monitor.settings")
+            }
         }
         .scrollContentBackground(.hidden)
-        .sheet(isPresented: $showingConfig) {
-            MonitorConfigView(client: connection.config, suggestedName: connection.bikeName, onRenamed: onRename)
-                .glassSheet()
-        }
-        .confirmationDialog("Verknüpfung entfernen?", isPresented: $confirmingUnlink, titleVisibility: .visible) {
-            Button("Entfernen", role: .destructive, action: onUnlink)
-            Button("Abbrechen", role: .cancel) { }
-        } message: {
-            Text("Die Aufzeichnungen bleiben auf diesem Gerät.")
-        }
-        .alert("Aufzeichnung löschen?", isPresented: Binding(
-            get: { pendingDelete != nil },
-            set: { if !$0 { pendingDelete = nil } }
-        ), presenting: pendingDelete) { session in
-            Button("Abbrechen", role: .cancel) { }
-            Button("Löschen", role: .destructive) { connection.deleteSession(session) }
-        } message: { session in
-            Text(MonitorFormat.dateTime(session.startedAt))
-        }
     }
 
     // MARK: Connection
@@ -266,6 +247,123 @@ struct MonitorDashboard: View {
         }
     }
 
+    private var cranksSection: some View {
+        Section("Startvorgänge") {
+            ForEach(connection.digest.traces.reversed()) { trace in
+                NavigationLink {
+                    CrankTraceView(trace: trace)
+                } label: {
+                    CrankTraceRow(trace: trace)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Settings and diagnostics
+
+/// What a rider does not need day to day: passing values on, the board's
+/// configuration and firmware, and recordings.
+struct MonitorSettingsView: View {
+    @ObservedObject var connection: BatteryMonitorConnection
+    var isDemo = false
+    @ObservedObject private var relay = BatteryTelemetryRelay.shared
+    var onRename: (String) -> Void = { _ in }
+    let onUnlink: () -> Void
+
+    @State private var showingConfig = false
+    @State private var confirmingUnlink = false
+    @State private var pendingDelete: MonitorSessionFile?
+
+    var body: some View {
+        List {
+            if !isDemo { relaySection }
+            deviceSection
+            recordingSection
+            Section {
+                Button {
+                    confirmingUnlink = true
+                } label: {
+                    Label("Verknüpfung entfernen", systemImage: "minus.circle")
+                }
+                .tint(Theme.Colors.accent)
+                .accessibilityIdentifier("monitor.unlink")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .navigationTitle("Einstellungen")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showingConfig) {
+            MonitorConfigView(client: connection.config, suggestedName: connection.bikeName, onRenamed: onRename)
+                .glassSheet()
+        }
+        .confirmationDialog("Verknüpfung entfernen?", isPresented: $confirmingUnlink, titleVisibility: .visible) {
+            Button("Entfernen", role: .destructive, action: onUnlink)
+            Button("Abbrechen", role: .cancel) { }
+        } message: {
+            Text("Die Aufzeichnungen bleiben auf diesem Gerät.")
+        }
+        .alert("Aufzeichnung löschen?", isPresented: Binding(
+            get: { pendingDelete != nil },
+            set: { if !$0 { pendingDelete = nil } }
+        ), presenting: pendingDelete) { session in
+            Button("Abbrechen", role: .cancel) { }
+            Button("Löschen", role: .destructive) { connection.deleteSession(session) }
+        } message: { session in
+            Text(MonitorFormat.dateTime(session.startedAt))
+        }
+    }
+
+    private var relaySection: some View {
+        Section {
+            Toggle("Messwerte an MotoManager senden", isOn: $relay.isEnabled)
+                .accessibilityIdentifier("monitor.relay")
+        } header: {
+            Text("Verlauf")
+        } footer: {
+            Text(relayStatus)
+        }
+    }
+
+    private var relayStatus: String {
+        guard relay.isEnabled else {
+            return "Die Werte bleiben auf diesem iPhone. Der Verlauf in MotoManager füllt sich dann nur über "
+                + "ein anderes Relais."
+        }
+        var text = "Solange die App geöffnet ist oder der Monitor verbunden ist, gehen Spannung, Ladezustand "
+            + "und Zustand an deinen MotoManager-Server."
+        if relay.pendingCount > 0 {
+            text += " \(relay.pendingCount) Messwerte warten auf eine Verbindung."
+        } else if let sent = relay.lastSentAt {
+            text += " Zuletzt gesendet: \(sent.formatted(date: .abbreviated, time: .shortened))."
+        }
+        return text
+    }
+
+    private var deviceSection: some View {
+        Section {
+            Button {
+                showingConfig = true
+            } label: {
+                Label("Monitor konfigurieren", systemImage: "slider.horizontal.3")
+            }
+            .tint(Theme.Colors.primary)
+            .disabled(connection.state != .connected)
+            .accessibilityIdentifier("monitor.configure")
+            NavigationLink {
+                MonitorFirmwareView(connection: connection)
+            } label: {
+                Label("Firmware aktualisieren", systemImage: "arrow.down.circle")
+            }
+            .accessibilityIdentifier("monitor.firmware")
+        } header: {
+            Text("Gerät")
+        } footer: {
+            Text("Der Monitor ist ab Werk richtig eingestellt. Ändern lässt er sich nur, solange er verbunden ist: "
+                + "in den ersten 60 Sekunden nach dem Anschliessen und bei laufendem Motor.")
+        }
+    }
+
     // MARK: Recording
 
     private var recordingSection: some View {
@@ -326,83 +424,6 @@ struct MonitorDashboard: View {
         _ = connection.sessionsVersion
         let all = connection.sessions
         return connection.isRecording ? Array(all.dropFirst()) : all
-    }
-
-    // MARK: Cranks, log, device
-
-    private var cranksSection: some View {
-        Section("Startvorgänge") {
-            ForEach(connection.digest.traces.reversed()) { trace in
-                NavigationLink {
-                    CrankTraceView(trace: trace)
-                } label: {
-                    CrankTraceRow(trace: trace)
-                }
-            }
-        }
-    }
-
-    private var logSection: some View {
-        Section("Protokoll") {
-            ForEach(connection.lines.suffix(4)) { entry in
-                Text(entry.line.message)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(entry.line.isWarning ? AnyShapeStyle(Theme.Colors.accent) : AnyShapeStyle(.secondary))
-                    .lineLimit(2)
-            }
-            NavigationLink {
-                MonitorLiveLogView(connection: connection)
-            } label: {
-                Label("Ganzes Protokoll", systemImage: "text.alignleft")
-            }
-            .accessibilityIdentifier("monitor.log")
-        }
-    }
-
-    private var relaySection: some View {
-        Section {
-            Toggle("Messwerte an MotoManager senden", isOn: $relay.isEnabled)
-                .onChange(of: relay.isEnabled) { BatteryMonitorHub.shared.relaySettingChanged() }
-                .accessibilityIdentifier("monitor.relay")
-        } header: {
-            Text("Verlauf")
-        } footer: {
-            Text(relayStatus)
-        }
-    }
-
-    private var relayStatus: String {
-        guard relay.isEnabled else {
-            return "Die Werte bleiben auf diesem iPhone. Der Verlauf in MotoManager füllt sich dann nur über "
-                + "ein anderes Relais."
-        }
-        var text = "Solange die App geöffnet ist oder der Monitor verbunden ist, gehen Spannung, Ladezustand "
-            + "und Zustand an deinen MotoManager-Server."
-        if relay.pendingCount > 0 {
-            text += " \(relay.pendingCount) Messwerte warten auf eine Verbindung."
-        } else if let sent = relay.lastSentAt {
-            text += " Zuletzt gesendet: \(sent.formatted(date: .abbreviated, time: .shortened))."
-        }
-        return text
-    }
-
-    private var deviceSection: some View {
-        Section("Gerät") {
-            Button {
-                showingConfig = true
-            } label: {
-                Label("Monitor konfigurieren", systemImage: "slider.horizontal.3")
-            }
-            .tint(Theme.Colors.primary)
-            .disabled(connection.state != .connected)
-            .accessibilityIdentifier("monitor.configure")
-            Button {
-                confirmingUnlink = true
-            } label: {
-                Label("Verknüpfung entfernen", systemImage: "minus.circle")
-            }
-            .tint(Theme.Colors.accent)
-        }
     }
 }
 
@@ -572,36 +593,6 @@ struct MonitorLogList: View {
             .defaultScrollAnchor(.bottom)
             .onChange(of: rows.last?.id) { _, last in
                 if follows, let last { proxy.scrollTo(last, anchor: .bottom) }
-            }
-        }
-    }
-}
-
-struct MonitorLiveLogView: View {
-    @ObservedObject var connection: BatteryMonitorConnection
-    @State private var follows = true
-
-    var body: some View {
-        MonitorLogList(rows: connection.lines.map {
-            MonitorLogRow(id: $0.id, date: $0.date, text: $0.line.message, isWarning: $0.line.isWarning)
-        }, follows: follows)
-        .overlay {
-            if connection.lines.isEmpty {
-                ContentUnavailableView("Noch keine Zeilen", systemImage: "text.alignleft",
-                                       description: Text(connection.state.label))
-            }
-        }
-        .navigationTitle("Protokoll")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Toggle("Neuen Zeilen folgen", isOn: $follows)
-                    Button("Anzeige leeren", systemImage: "trash") { connection.clearLog() }
-                } label: {
-                    Image(systemName: "ellipsis")
-                }
-                .accessibilityLabel("Optionen")
             }
         }
     }
