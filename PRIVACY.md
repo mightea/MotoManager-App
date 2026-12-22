@@ -1,6 +1,6 @@
 # Datenschutzerklärung / Privacy Policy – MotoManager (iOS)
 
-Stand / Last updated: 10. November 2026
+Stand / Last updated: 22. Dezember 2026
 
 ## Deutsch
 
@@ -16,7 +16,7 @@ Alle Berechtigungen sind optional; die App funktioniert ohne sie vollständig.
 
 - **Standort (nur bei Nutzung):** um beim Erfassen einer Tankung die passende Tankstelle vorzuschlagen oder anzulegen. Die Koordinaten werden nur mit deinem Server geteilt.
 - **Kamera:** um den Kilometerstand vom Kombiinstrument abzulesen und Etiketten von Teilen und Lagerorten zu scannen. Die Erkennung läuft auf dem Gerät.
-- **Bluetooth und lokales Netzwerk:** um einen Brother-Etikettendrucker zu finden und Etiketten zu drucken. Bluetooth ausserdem, um einen eigenen Batteriemonitor (moto-monitor) am Motorrad auszulesen, auf Wunsch auch im Hintergrund während einer Aufzeichnung; die Messwerte bleiben auf dem Gerät.
+- **Bluetooth und lokales Netzwerk:** um einen Brother-Etikettendrucker zu finden und Etiketten zu drucken. Bluetooth ausserdem, um einen eigenen Batteriemonitor (moto-monitor) am Motorrad auszulesen, auf Wunsch auch im Hintergrund während einer Aufzeichnung. Die Messwerte (etwa Spannung, Ladezustand, Temperatur und Motorzustand, mit Zeitpunkt und Name des Monitors) werden nur an deinen Server gesendet, damit dort ein Verlauf entsteht; das lässt sich in den Einstellungen des Batteriemonitors ausschalten. Aufzeichnungen bleiben auf dem Gerät, solange du sie nicht selbst teilst.
 - **Mitteilungen:** für optionale, lokal geplante Erinnerungen an fällige Wartungen.
 
 ### Kein Tracking
@@ -40,7 +40,7 @@ Fragen zur App: https://github.com/mightea/MotoManager-App/issues
 **In short:** MotoManager is a client app for a server you run yourself. The app's developer does not collect, store or process any of your data.
 
 - Everything you enter in the app is stored on your device and synchronised only with the MotoManager server whose address you enter at login. You (or someone you trust) operate that server; the developer has no access to it. The app talks to no other service.
-- Permissions are optional and the app works fully without them: location (while in use) to suggest or create the fuel station for a fill-up, shared only with your server; camera to read the odometer and scan part labels, processed on the device; Bluetooth and local network to find and print on a Brother label printer; Bluetooth also to read the user's own battery monitor board (moto-monitor) on the motorcycle, in the background only while the user records a ride, with the readings staying on the device; notifications for optional, locally scheduled maintenance reminders.
+- Permissions are optional and the app works fully without them: location (while in use) to suggest or create the fuel station for a fill-up, shared only with your server; camera to read the odometer and scan part labels, processed on the device; Bluetooth and local network to find and print on a Brother label printer; Bluetooth also to read the user's own battery monitor board (moto-monitor) on the motorcycle, in the background only while the user records a ride (the readings, such as voltage, state of charge, temperature and engine state, with their time and the monitor's name, are sent only to your server to build a history there, which can be switched off in the battery monitor's settings; recordings stay on the device unless you share them yourself); notifications for optional, locally scheduled maintenance reminders.
 - No analytics, advertising or tracking libraries; no usage or crash data is sent to the developer. Crash reports Apple shares according to your iOS settings are covered by Apple's privacy policy.
 - The session token for your server is kept in the iOS keychain and removed on logout. Passkeys are managed by iOS.
 - Delete your data in the app or on your server; deleting the app removes all local data.
