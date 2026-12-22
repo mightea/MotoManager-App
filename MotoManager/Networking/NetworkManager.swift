@@ -567,11 +567,16 @@ class NetworkManager {
         return owned
     }
 
-    /// The latest battery values the server has for a bike, whoever
-    /// reported them; `nil` if it has none.
-    func fetchBatterySnapshot(motorcycleId: Int) async throws -> BatterySnapshot? {
-        let battery: ServerBattery = try await get("/api/motorcycles/\(motorcycleId)/battery?days=1")
-        return battery.latest?.snapshot
+    /// The battery of a bike as the server knows it, whoever reported it:
+    /// latest values, history and events. Kept for the next time offline.
+    func fetchBattery(motorcycleId: Int, days: Int) async throws -> ServerBattery {
+        let battery: ServerBattery = try await get("/api/motorcycles/\(motorcycleId)/battery?days=\(days)")
+        CacheStore.shared.save(battery, key: CacheKey.battery(motorcycleId: motorcycleId, days: days))
+        return battery
+    }
+
+    func cachedBattery(motorcycleId: Int, days: Int) -> ServerBattery? {
+        CacheStore.shared.load(ServerBattery.self, key: CacheKey.battery(motorcycleId: motorcycleId, days: days))
     }
 
     /// The firmware images the server has for a board variant, newest first.

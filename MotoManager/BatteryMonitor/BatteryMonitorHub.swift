@@ -28,6 +28,9 @@ final class BatteryMonitorHub: ObservableObject {
     /// The last values heard per bike since the app started.
     @Published private(set) var latest: [String: BatterySnapshot] = [:]
 
+    /// The bikes whose board is connected right now.
+    @Published private(set) var connectedKeys: Set<String> = []
+
     private var connections: [String: BatteryMonitorConnection] = [:]
     private let defaults: UserDefaults
     private let sessionsRoot: URL
@@ -124,6 +127,9 @@ final class BatteryMonitorHub: ObservableObject {
                            passOn: passesOn)
             }
         }
+        connection.onConnectedChanged = { [weak self] connected in
+            if connected { self?.connectedKeys.insert(key) } else { self?.connectedKeys.remove(key) }
+        }
         connections[key] = connection
         return connection
     }
@@ -212,6 +218,8 @@ final class BatteryMonitorConnection: ObservableObject {
     }
 
     @Published private(set) var state: MonitorLinkState = .idle
+    /// Since when the current connection stands; `nil` while there is none.
+    @Published private(set) var connectedAt: Date?
     @Published private(set) var lines: [LoggedLine] = []
     @Published private(set) var digest = MonitorLogDigest(voltageLimit: 900)
     @Published private(set) var problem: MonitorError?
@@ -238,6 +246,8 @@ final class BatteryMonitorConnection: ObservableObject {
     private let onRecordingChanged: (URL?) -> Void
     /// Every measurement of the log stream, with when it arrived.
     var onMeasurement: ((MonitorMeasurement, Date) -> Void)?
+    /// The board got connected or the connection ended.
+    var onConnectedChanged: ((Bool) -> Void)?
     private let now: () -> Date
 
     init(bikeName: String, deviceName: String, transport: MonitorTransport, sessionsDirectory: URL,
@@ -252,6 +262,14 @@ final class BatteryMonitorConnection: ObservableObject {
     }
 
     var config: MonitorConfigClient { MonitorConfigClient(transport: transport) }
+
+    /// The last measurement of the connection that stands now. `nil` without a
+    /// connection and until the first measurement after connecting: what an
+    /// earlier connection delivered is not live any more.
+    var liveMeasurement: MonitorMeasurement? {
+        guard state == .connected, let connectedAt, let at = digest.latestAt, at >= connectedAt else { return nil }
+        return digest.latest
+    }
 
     var sessions: [MonitorSessionFile] { MonitorSessionFile.list(in: sessionsDirectory) }
 
@@ -279,6 +297,13 @@ final class BatteryMonitorConnection: ObservableObject {
         switch event {
         case .state(let new):
             let old = state
+            if new == .connected, old != .connected {
+                connectedAt = now()
+                onConnectedChanged?(true)
+            } else if new != .connected, old == .connected {
+                connectedAt = nil
+                onConnectedChanged?(false)
+            }
             state = new
             if new == .connected {
                 problem = nil

@@ -816,6 +816,91 @@ struct BatteryStatusTests {
     }
 }
 
+// MARK: - Live and history
+
+@MainActor
+struct BatteryLiveAndHistoryTests {
+    private struct Unreachable: Error {}
+
+    private func battery(_ voltage: Double, at time: String = "2026-12-21T21:05:38Z") throws -> ServerBattery {
+        let json = #"{"monitor":{"id":1},"latest":{"id":9,"recordedAt":"\#(time)","voltage":\#(voltage),"#
+            + #""stateOfCharge":90,"temperature":8.5,"crankMinimum":9.9},"days":30,"readings":["#
+            + #"{"recordedAt":"2026-12-20T21:00:00Z","voltage":12.6,"voltageMin":12.5,"voltageMax":12.7,"stateOfCharge":88.5},"#
+            + #"{"recordedAt":"\#(time)","voltage":\#(voltage),"voltageMin":12.4,"voltageMax":14.1}],"#
+            + #""events":[{"id":3,"monitorId":1,"kind":"crank","occurredAt":"2026-12-20T21:00:00Z","voltage":9.9}]}"#
+        return try JSONDecoder().decode(ServerBattery.self, from: Data(json.utf8))
+    }
+
+    @Test func onlyTheStandingConnectionIsLive() {
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let board = MockMonitorTransport(measurementInterval: nil)
+        let connection = BatteryMonitorConnection(bikeName: "R 80 GS", deviceName: "moto-monitor", transport: board,
+                                                  sessionsDirectory: .temporaryDirectory, now: { clock })
+        var changes: [Bool] = []
+        connection.onConnectedChanged = { changes.append($0) }
+
+        #expect(connection.liveMeasurement == nil)
+        connection.watch()
+        #expect(connection.liveMeasurement == nil)
+        board.emitMeasurement(millivolts: 12_700)
+        #expect(connection.liveMeasurement?.voltage == 12.7)
+
+        clock += 10
+        board.dropConnection(reconnect: false)
+        #expect(connection.liveMeasurement == nil)
+        #expect(connection.digest.latest != nil)
+
+        // Back again: the value from before the gap is not live.
+        clock += 10
+        connection.unwatch()
+        connection.watch()
+        #expect(connection.state == .connected)
+        #expect(connection.liveMeasurement == nil)
+        board.emitMeasurement(millivolts: 14_100)
+        #expect(connection.liveMeasurement?.voltage == 14.1)
+        connection.unwatch()
+        #expect(changes == [true, false, true, false])
+    }
+
+    @Test func showsTheServersHistory() async throws {
+        let answer = try battery(12.8)
+        let model = BatteryHistoryModel(motorcycleId: 1, fetch: { _, _ in answer }, cached: { _, _ in nil }, flushRelay: {})
+        await model.load()
+        #expect(model.latest?.voltage == 12.8)
+        #expect(model.latest?.temperature == 8.5)
+        #expect(model.latest?.crankMinimum == 9.9)
+        #expect(model.points.map(\.low) == [12.5, 12.4])
+        #expect(model.events.map(\.label) == ["Motorstart"])
+        #expect(!model.isOffline)
+    }
+
+    @Test func fallsBackToWhatWasLoadedBeforeWithoutMixingRanges() async throws {
+        let stored = try battery(12.5)
+        let model = BatteryHistoryModel(motorcycleId: 1, fetch: { _, _ in throw Unreachable() },
+                                        cached: { _, days in days == 30 ? stored : nil }, flushRelay: {})
+        await model.load()
+        #expect(model.isOffline)
+        #expect(model.points.count == 2)
+
+        model.days = 7
+        await model.load()
+        #expect(model.points.isEmpty)
+        #expect(model.latest?.voltage == 12.5)
+    }
+
+    @Test func anOldCacheDoesNotReplaceNewerValues() async throws {
+        let fresh = try battery(12.9), old = try battery(11.9, at: "2026-11-01T08:00:00Z")
+        let model = BatteryHistoryModel(motorcycleId: 1, fetch: { _, days in
+            if days == 30 { return fresh }
+            throw Unreachable()
+        }, cached: { _, days in days == 90 ? old : nil }, flushRelay: {})
+        await model.load()
+        model.days = 90
+        await model.load()
+        #expect(model.latest?.voltage == 12.9)
+    }
+}
+
 // MARK: - Firmware update
 
 @MainActor

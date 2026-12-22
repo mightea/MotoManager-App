@@ -6,6 +6,8 @@ nonisolated struct BatterySnapshot: Equatable, Sendable {
     var recordedAt: Date
     var voltage: Double
     var stateOfCharge: Int?
+    var temperature: Double?
+    var crankMinimum: Double?
     var isRunning: Bool?
     var isCharging: Bool?
     var isLow: Bool?
@@ -21,6 +23,8 @@ nonisolated struct BatterySnapshot: Equatable, Sendable {
         recordedAt = reading.recordedAt
         voltage = reading.voltage
         stateOfCharge = reading.stateOfCharge
+        temperature = reading.temperature
+        crankMinimum = reading.crankMinimum
         isRunning = reading.isRunning
         isCharging = reading.isCharging
         isLow = reading.isLow
@@ -37,10 +41,12 @@ nonisolated struct BatterySnapshot: Equatable, Sendable {
 }
 
 /// `latest` of `GET /api/motorcycles/{id}/battery`.
-nonisolated struct ServerBatteryReading: Decodable, Sendable {
+nonisolated struct ServerBatteryReading: Codable, Sendable {
     let recordedAt: String
     let voltage: Double
     let stateOfCharge: Int?
+    let temperature: Double?
+    let crankMinimum: Double?
     let isRunning: Bool?
     let isCharging: Bool?
     let isLow: Bool?
@@ -51,6 +57,8 @@ nonisolated struct ServerBatteryReading: Decodable, Sendable {
         guard let date = try? Date(recordedAt, strategy: .iso8601) else { return nil }
         var snapshot = BatterySnapshot(recordedAt: date, voltage: voltage)
         snapshot.stateOfCharge = stateOfCharge
+        snapshot.temperature = temperature
+        snapshot.crankMinimum = crankMinimum
         snapshot.isRunning = isRunning
         snapshot.isCharging = isCharging
         snapshot.isLow = isLow
@@ -58,10 +66,6 @@ nonisolated struct ServerBatteryReading: Decodable, Sendable {
         snapshot.isOvervoltage = isOvervoltage
         return snapshot
     }
-}
-
-nonisolated struct ServerBattery: Decodable, Sendable {
-    let latest: ServerBatteryReading?
 }
 
 /// One line about the battery, worst finding first: the same wording and
@@ -122,6 +126,8 @@ struct BatterySummaryRow: View {
     let snapshot: BatterySnapshot?
     /// A board is linked to the bike on this iPhone.
     let isLinked: Bool
+    /// That board is connected right now, so the values are live.
+    var isConnected = false
 
     var body: some View {
         if snapshot == nil && !isLinked {
@@ -137,8 +143,12 @@ struct BatterySummaryRow: View {
                     Text(status.label)
                         .scaledFont(13, weight: .semibold)
                         .foregroundStyle(status.color)
-                    if let snapshot {
-                        Text(snapshot.recordedAt.formatted(.relative(presentation: .named).locale(Formatters.displayLocale)))
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(isConnected ? Color.green : Color.secondary)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                        Text(connection)
                             .scaledFont(11, weight: .regular)
                             .foregroundStyle(.secondary)
                     }
@@ -156,6 +166,13 @@ struct BatterySummaryRow: View {
             }
             .accessibilityElement(children: .combine)
         }
+    }
+
+    private var connection: String {
+        if isConnected { return "Verbunden · Live" }
+        guard let snapshot else { return "Nicht verbunden" }
+        return "Nicht verbunden · "
+            + snapshot.recordedAt.formatted(.relative(presentation: .named).locale(Formatters.displayLocale))
     }
 
     private func values(_ snapshot: BatterySnapshot) -> String {

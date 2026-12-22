@@ -166,7 +166,7 @@ struct WorkshopView: View {
                 .glassSheet()
         }
         .sheet(isPresented: $showingBatteryMonitor) {
-            BatteryMonitorView(motorcycle: viewModel.motorcycle)
+            BatteryMonitorView(motorcycle: viewModel.motorcycle, serverHasValues: serverBattery != nil)
                 .glassSheet()
         }
         .fullScreenCover(isPresented: $showingScanner, onDismiss: {
@@ -423,7 +423,8 @@ struct WorkshopView: View {
             .max { $0.recordedAt < $1.recordedAt }
         return Section {
             Button { showingBatteryMonitor = true } label: {
-                BatterySummaryRow(snapshot: snapshot, isLinked: monitorHub.link(for: key) != nil)
+                BatterySummaryRow(snapshot: snapshot, isLinked: monitorHub.link(for: key) != nil,
+                                  isConnected: monitorHub.connectedKeys.contains(key))
                     .contentShape(Rectangle())
             }
             .tint(Theme.Colors.primary)
@@ -432,8 +433,11 @@ struct WorkshopView: View {
             sectionHeader("Batterie")
         }
         .task(id: viewModel.motorcycle.id) {
-            serverBattery = nil
-            serverBattery = try? await NetworkManager.shared.fetchBatterySnapshot(motorcycleId: viewModel.motorcycle.id)
+            let id = viewModel.motorcycle.id, days = BatteryHistoryModel.defaultDays
+            serverBattery = NetworkManager.shared.cachedBattery(motorcycleId: id, days: days)?.latest?.snapshot
+            if let battery = try? await NetworkManager.shared.fetchBattery(motorcycleId: id, days: days) {
+                serverBattery = battery.latest?.snapshot
+            }
         }
     }
 

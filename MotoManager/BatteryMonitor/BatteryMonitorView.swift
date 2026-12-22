@@ -15,14 +15,26 @@ enum MonitorFormat {
     }
 }
 
-/// The battery monitor of one bike: link a board and watch its values.
-/// Configuration, recordings and the log are one level down, in
-/// `MonitorSettingsView`. Opened as a sheet from the Technik tab.
+/// The battery monitor of one bike: live values while its board is connected,
+/// the server's history otherwise. Configuration, recordings and the log are
+/// one level down, in `MonitorSettingsView`. Opened as a sheet from the
+/// Technik tab.
 struct BatteryMonitorView: View {
     let motorcycle: Motorcycle
+    /// The server has values of this bike, so there is something to show
+    /// without a board linked on this iPhone.
+    let serverHasValues: Bool
 
+    @StateObject private var history: BatteryHistoryModel
+    @State private var isPairing = false
     @ObservedObject private var hub = BatteryMonitorHub.shared
     @Environment(\.dismiss) private var dismiss
+
+    init(motorcycle: Motorcycle, serverHasValues: Bool) {
+        self.motorcycle = motorcycle
+        self.serverHasValues = serverHasValues
+        _history = StateObject(wrappedValue: BatteryHistoryModel(motorcycleId: motorcycle.id))
+    }
 
     private var key: String { BatteryMonitorHub.bikeKey(motorcycleId: motorcycle.id) }
     private var bikeName: String { "\(motorcycle.make) \(motorcycle.model)" }
@@ -31,20 +43,26 @@ struct BatteryMonitorView: View {
         NavigationStack {
             Group {
                 if let connection = hub.connection(for: key, bikeName: bikeName) {
-                    MonitorDashboard(connection: connection, isDemo: hub.link(for: key)?.isDemo ?? false,
+                    MonitorDashboard(connection: connection, history: history, heard: hub.latest[key],
+                                     isDemo: hub.link(for: key)?.isDemo ?? false,
                                      onRename: { hub.renameDevice(for: key, to: $0) }) {
                         hub.removeLink(for: key)
                     }
+                } else if serverHasValues {
+                    UnlinkedBatteryView(history: history) { isPairing = true }
                 } else {
-                    MonitorPairingView { found in
-                        hub.setLink(MonitorLink(peripheralId: found.id, deviceName: found.name, linkedAt: Date()),
-                                    for: key)
-                        hub.connection(for: key, bikeName: bikeName)?.watch()
-                    }
+                    MonitorPairingView(onPick: pick)
                 }
             }
             .navigationTitle("Batteriemonitor")
             .navigationBarTitleDisplayMode(.inline)
+            // Here, not on the unlinked view: that one is gone once a board is
+            // picked, and the page would stay on top of the live values.
+            .navigationDestination(isPresented: $isPairing) {
+                MonitorPairingView(onPick: pick)
+                    .navigationTitle("Monitor verbinden")
+                    .navigationBarTitleDisplayMode(.inline)
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .close) { dismiss() }
@@ -56,6 +74,22 @@ struct BatteryMonitorView: View {
         // On the stack, not the dashboard: pushing the log must not disconnect.
         .onAppear { hub.connection(for: key, bikeName: bikeName)?.watch() }
         .onDisappear { hub.connection(for: key, bikeName: bikeName)?.unwatch() }
+        // Also starts over when the connection comes or goes, so the history
+        // has what was just measured.
+        .task(id: HistoryRequest(days: history.days, isConnected: hub.connectedKeys.contains(key))) {
+            await history.keepCurrent()
+        }
+    }
+
+    private struct HistoryRequest: Equatable {
+        var days: Int
+        var isConnected: Bool
+    }
+
+    private func pick(_ found: DiscoveredMonitor) {
+        hub.setLink(MonitorLink(peripheralId: found.id, deviceName: found.name, linkedAt: Date()), for: key)
+        hub.connection(for: key, bikeName: bikeName)?.watch()
+        isPairing = false
     }
 }
 
@@ -150,20 +184,88 @@ struct MonitorPairingView: View {
 
 // MARK: - Dashboard
 
+/// Whether the values on screen come straight from the board.
+struct MonitorConnectionRow: View {
+    /// `nil`: no board is linked on this iPhone.
+    let state: MonitorLinkState?
+    var deviceName: String?
+
+    private var isConnected: Bool { state == .connected }
+
+    private var detail: String {
+        switch state {
+        case nil: "Kein Monitor auf diesem iPhone verknüpft"
+        case .connected: "Live-Daten vom Monitor"
+        case .idle: "Anzeige aus dem Verlauf"
+        case .searching: "Suche Monitor … Anzeige aus dem Verlauf"
+        case .some(let blocked): blocked.label
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: isConnected ? "antenna.radiowaves.left.and.right"
+                  : "antenna.radiowaves.left.and.right.slash")
+                .foregroundStyle(isConnected ? Color.green : Color.secondary)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(isConnected ? "Verbunden" : "Nicht verbunden").fontWeight(.semibold)
+                Text(detail).font(.footnote).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let deviceName {
+                Text(deviceName).font(.footnote).foregroundStyle(.secondary)
+            }
+            if state == .searching { ProgressView().controlSize(.small) }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("monitor.state")
+    }
+}
+
+/// The battery of a bike without a board linked on this iPhone: what other
+/// relays reported to the server.
+struct UnlinkedBatteryView: View {
+    @ObservedObject var history: BatteryHistoryModel
+    let onPair: () -> Void
+
+    var body: some View {
+        List {
+            Section {
+                MonitorConnectionRow(state: nil)
+                Button(action: onPair) {
+                    Label("Monitor verbinden", systemImage: "minus.plus.batteryblock")
+                }
+                .tint(Theme.Colors.primary)
+                .accessibilityIdentifier("monitor.pair")
+            }
+            LastValuesSection(heard: nil, history: history)
+            BatteryHistorySections(history: history)
+        }
+        .scrollContentBackground(.hidden)
+    }
+}
+
 struct MonitorDashboard: View {
     @ObservedObject var connection: BatteryMonitorConnection
+    @ObservedObject var history: BatteryHistoryModel
+    /// The last values this iPhone heard, connected or from a broadcast.
+    var heard: BatterySnapshot?
     /// The simulated board: its values are not passed on to the server.
     var isDemo = false
     var onRename: (String) -> Void = { _ in }
     let onUnlink: () -> Void
 
-    private var measurement: MonitorMeasurement? { connection.digest.latest }
-
     var body: some View {
         List {
             connectionSection
-            liveSection
+            if let measurement = connection.liveMeasurement {
+                liveSection(measurement)
+            } else {
+                LastValuesSection(heard: heard, history: history)
+            }
             if !connection.digest.traces.isEmpty { cranksSection }
+            BatteryHistorySections(history: history)
             Section {
                 NavigationLink {
                     MonitorSettingsView(connection: connection, isDemo: isDemo, onRename: onRename, onUnlink: onUnlink)
@@ -180,20 +282,7 @@ struct MonitorDashboard: View {
 
     private var connectionSection: some View {
         Section {
-            HStack(spacing: 10) {
-                if connection.state == .searching {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "circle.fill")
-                        .font(.system(size: 9))
-                        .foregroundStyle(connection.state == .connected ? Color.green : Color.orange)
-                }
-                Text(connection.state.label)
-                Spacer()
-                Text(connection.deviceName).foregroundStyle(.secondary)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("monitor.state")
+            MonitorConnectionRow(state: connection.state, deviceName: connection.deviceName)
             if let problem = connection.problem {
                 Label(problem.localizedDescription, systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote)
@@ -204,45 +293,19 @@ struct MonitorDashboard: View {
 
     // MARK: Live values
 
-    private var liveSection: some View {
-        Section("Aktuell") {
-            if let measurement {
-                VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(MonitorFormat.volts(measurement.voltage))
-                            .font(.system(.largeTitle, design: .rounded, weight: .semibold))
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                            .accessibilityIdentifier("monitor.voltage")
-                        Spacer()
-                        if let at = connection.digest.latestAt {
-                            Text(MonitorFormat.time(at)).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
-                        }
-                    }
-                    StatusChips(measurement: measurement)
-                }
-                .padding(.vertical, 4)
-                if let soc = measurement.stateOfCharge {
-                    LabeledContent("Ladezustand", value: "\(soc) %")
-                }
-                if let temperature = measurement.temperature {
-                    LabeledContent("Temperatur",
-                                   value: temperature.formatted(.number.precision(.fractionLength(1))
-                                       .locale(Formatters.displayLocale)) + " °C")
-                }
-                LabeledContent("Tiefste Startspannung",
-                               value: measurement.crankMinimum.map { MonitorFormat.volts($0) } ?? "–")
-                if let chemistry = measurement.chemistry {
-                    LabeledContent("Batterieart", value: chemistry.label)
-                }
-                if connection.digest.voltages.count > 1 {
-                    VoltageChart(points: connection.digest.voltages)
-                        .frame(height: 120)
-                        .padding(.vertical, 4)
-                }
-            } else {
-                Text(connection.state == .connected ? "Warte auf die erste Messung …" : "Noch keine Messwerte")
-                    .foregroundStyle(.secondary)
+    private func liveSection(_ measurement: MonitorMeasurement) -> some View {
+        Section("Live") {
+            BatteryValues(voltage: measurement.voltage,
+                          stamp: connection.digest.latestAt.map { MonitorFormat.time($0) } ?? "",
+                          flags: BatteryFlags(measurement), stateOfCharge: measurement.stateOfCharge,
+                          temperature: measurement.temperature, crankMinimum: measurement.crankMinimum)
+            if let chemistry = measurement.chemistry {
+                LabeledContent("Batterieart", value: chemistry.label)
+            }
+            if connection.digest.voltages.count > 1 {
+                VoltageChart(points: connection.digest.voltages)
+                    .frame(height: 120)
+                    .padding(.vertical, 4)
             }
         }
     }
@@ -271,6 +334,7 @@ struct MonitorSettingsView: View {
     var onRename: (String) -> Void = { _ in }
     let onUnlink: () -> Void
 
+    @Environment(\.dismiss) private var dismiss
     @State private var showingConfig = false
     @State private var confirmingUnlink = false
     @State private var pendingDelete: MonitorSessionFile?
@@ -298,7 +362,10 @@ struct MonitorSettingsView: View {
                 .glassSheet()
         }
         .confirmationDialog("Verknüpfung entfernen?", isPresented: $confirmingUnlink, titleVisibility: .visible) {
-            Button("Entfernen", role: .destructive, action: onUnlink)
+            Button("Entfernen", role: .destructive) {
+                onUnlink()
+                dismiss()
+            }
             Button("Abbrechen", role: .cancel) { }
         } message: {
             Text("Die Aufzeichnungen bleiben auf diesem Gerät.")
@@ -427,9 +494,70 @@ struct MonitorSettingsView: View {
     }
 }
 
+/// The state a board reports, from its log or from the server.
+struct BatteryFlags {
+    var isRunning: Bool?
+    var isCharging: Bool
+    var isLow: Bool
+    var isCold: Bool
+    var isOvervoltage: Bool
+
+    init(_ measurement: MonitorMeasurement) {
+        isRunning = measurement.isRunning
+        isCharging = measurement.isCharging
+        isLow = measurement.isLow
+        isCold = measurement.isCold
+        isOvervoltage = measurement.isOvervoltage
+    }
+
+    init(_ snapshot: BatterySnapshot) {
+        isRunning = snapshot.isRunning
+        isCharging = snapshot.isCharging == true
+        isLow = snapshot.isLow == true
+        isCold = snapshot.isCold == true
+        isOvervoltage = snapshot.isOvervoltage == true
+    }
+}
+
+/// The rows of one set of values, live or past.
+struct BatteryValues: View {
+    let voltage: Double
+    /// When it was measured.
+    let stamp: String
+    let flags: BatteryFlags
+    let stateOfCharge: Int?
+    let temperature: Double?
+    let crankMinimum: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.s) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(MonitorFormat.volts(voltage))
+                    .font(.system(.largeTitle, design: .rounded, weight: .semibold))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .accessibilityIdentifier("monitor.voltage")
+                Spacer()
+                Text(stamp).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+            }
+            StatusChips(measurement: flags)
+        }
+        .padding(.vertical, 4)
+        if let stateOfCharge {
+            LabeledContent("Ladezustand", value: "\(stateOfCharge) %")
+        }
+        if let temperature {
+            LabeledContent("Temperatur",
+                           value: temperature.formatted(.number.precision(.fractionLength(1))
+                               .locale(Formatters.displayLocale)) + " °C")
+        }
+        LabeledContent("Tiefste Startspannung", value: crankMinimum.map { MonitorFormat.volts($0) } ?? "–")
+    }
+}
+
 /// Running / charging / warnings as small capsules.
 private struct StatusChips: View {
-    let measurement: MonitorMeasurement
+    let measurement: BatteryFlags
 
     private var chips: [(String, Color)] {
         var result: [(String, Color)] = []
