@@ -1,17 +1,38 @@
 import SwiftUI
 
+/// A newer firmware is there: the same small mark wherever it is mentioned.
+struct FirmwareUpdateBadge: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.bold))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Theme.Colors.primary, in: Capsule())
+            .accessibilityLabel(text == "Update" ? "Firmware-Update verfügbar" : text)
+    }
+}
+
 /// Firmware update of a board. The server lists the images for the board's
 /// hardware; the app downloads one and loads it over Bluetooth. Reached from
-/// the monitor's settings.
+/// the monitor and its settings.
 struct MonitorFirmwareView: View {
     @ObservedObject var connection: BatteryMonitorConnection
+    @ObservedObject private var catalog = MonitorFirmwareCatalog.shared
     @StateObject private var updater: MonitorFirmwareUpdater
 
-    /// What the server offers; `nil` until asked.
-    @State private var offered: [ServerFirmware]?
     @State private var offerError: String?
     @State private var chosen: ServerFirmware?
-    @State private var downloading: Int?
+    /// The image on its way from the server.
+    @State private var downloading: ServerFirmware?
+    /// What is being installed, for the texts during and after it.
+    @State private var target: ServerFirmware?
+    /// The version that ran before the update.
+    @State private var previous: String?
+    @State private var showsAllVersions = false
 
     init(connection: BatteryMonitorConnection) {
         self.connection = connection
@@ -20,25 +41,55 @@ struct MonitorFirmwareView: View {
 
     private var isConnected: Bool { connection.state == .connected }
     private var isBusy: Bool { updater.phase.isBusy || downloading != nil }
-    private var running: String? { updater.slots.first(where: \.isActive)?.version }
+    private var activeSlot: FirmwareSlot? { updater.slots.first(where: \.isActive) }
+    private var running: String? { activeSlot?.version ?? connection.firmware?.version }
+    private var offered: [ServerFirmware]? { catalog.offered(for: connection.firmware) }
+    private var update: ServerFirmware? {
+        guard let running, let newest = offered?.first,
+              FirmwareVersion.isNewer(newest.version, than: running) else { return nil }
+        return newest
+    }
+    private var canInstall: Bool { isConnected && updater.isSupported == true && !isBusy }
 
     var body: some View {
         List {
-            boardSection
-            if updater.isSupported != false {
-                offerSection
-                if updater.phase != .idle { progressSection }
+            Section {
+                hero
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, Theme.Spacing.s)
+            } footer: {
+                if update != nil, !isBusy, updater.isSupported != false {
+                    Text("Die neue Firmware startet zuerst zur Probe. Meldet sich der Monitor danach nicht, startet er "
+                        + "beim nächsten Einschalten wieder mit der bisherigen.")
+                }
+            }
+            if isBusy {
+                stepsSection
+            } else {
+                changelogSections
+                if let offered, !offered.isEmpty { allVersionsSection(offered) }
             }
         }
-        .scrollContentBackground(.hidden)
         .navigationTitle("Firmware")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(isBusy)
         .interactiveDismissDisabled(isBusy)
+        .animation(.default, value: isBusy)
         .task(id: isConnected) {
             guard isConnected, !updater.phase.isBusy else { return }
             await updater.load()
-            if offered == nil { await loadOffer() }
+        }
+        .task(id: connection.firmware) { await loadOffer(force: false) }
+        .onChange(of: updater.phase) { _, phase in
+            // The restart may have been too quick for the link to notice.
+            if case .done = phase { Task { await connection.readFirmware() } }
+        }
+        .sensoryFeedback(trigger: updater.phase) { _, phase in
+            switch phase {
+            case .done: .success
+            case .failed: .error
+            default: nil
+            }
         }
         .confirmationDialog(
             "Firmware \(chosen?.version ?? "") installieren?",
@@ -54,123 +105,271 @@ struct MonitorFirmwareView: View {
         }
     }
 
-    // MARK: Board
+    // MARK: Hero
 
-    private var boardSection: some View {
-        Section {
-            if !isConnected && !updater.phase.isBusy {
-                Label("Der Monitor ist nicht verbunden. Verbinden lässt er sich in den ersten 60 Sekunden nach "
-                    + "dem Anschliessen und bei laufendem Motor.", systemImage: "antenna.radiowaves.left.and.right.slash")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            } else if updater.isSupported == false {
-                Label(MonitorError.updateUnavailable.localizedDescription, systemImage: "exclamationmark.triangle")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("firmware.unsupported")
-            } else if updater.slots.isEmpty {
-                if let error = updater.loadError {
-                    Text(error).font(.subheadline).foregroundStyle(Theme.Colors.accent)
-                } else {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("Lese Firmware …").foregroundStyle(.secondary)
-                    }
+    /// The state of the board in one glance, and the one thing to do about it.
+    private var hero: some View {
+        VStack(spacing: Theme.Spacing.m) {
+            FirmwareEmblem(state: emblem)
+            VStack(spacing: 6) {
+                Text(title)
+                    .font(.title3.weight(.bold))
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier(titleIdentifier)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("firmware.running")
                 }
             }
-            ForEach(updater.slots.filter(\.isActive)) { slot in
-                LabeledContent {
-                    Text(slot.version).monospacedDigit()
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Installiert")
-                        if !slot.isConfirmed {
-                            Text("im Test, noch nicht bestätigt").font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .accessibilityIdentifier("firmware.running")
+            if let hint {
+                Text(hint)
+                    .font(.footnote)
+                    .foregroundStyle(hintIsError ? Theme.Colors.accent : .secondary)
+                    .multilineTextAlignment(.center)
             }
-        } header: {
-            Text(connection.deviceName)
+            action
         }
     }
 
-    // MARK: Offer
+    private var emblem: FirmwareEmblem.State {
+        if downloading != nil { return .working }
+        switch updater.phase {
+        case .uploading(let sent, let total): return .progress(Double(sent) / Double(max(total, 1)))
+        case .restarting, .confirming: return .working
+        case .done: return .good
+        case .failed: return .bad
+        case .idle: break
+        }
+        if update != nil { return .update }
+        return running != nil && offered?.isEmpty == false ? .good : .board
+    }
+
+    private var title: String {
+        if let downloading { return "Firmware \(downloading.version) wird geladen" }
+        switch updater.phase {
+        case .uploading, .restarting, .confirming: return "Firmware \(target?.version ?? "") wird installiert"
+        case .done(let version): return "Firmware \(version) ist installiert"
+        case .failed: return "Update fehlgeschlagen"
+        case .idle: break
+        }
+        if updater.isSupported == false { return "Update nicht möglich" }
+        if let update { return "Firmware \(update.version) ist verfügbar" }
+        if let offered, running != nil {
+            return offered.isEmpty ? "Keine Firmware auf dem Server" : "Auf dem neuesten Stand"
+        }
+        return connection.deviceName
+    }
+
+    private var titleIdentifier: String {
+        switch updater.phase {
+        case .done: return "firmware.done"
+        case .failed: return "firmware.failed"
+        case .uploading, .restarting, .confirming: return "firmware.progress"
+        case .idle: break
+        }
+        if updater.isSupported == false { return "firmware.unsupported" }
+        return update == nil ? "firmware.current" : "firmware.available"
+    }
+
+    private var subtitle: String? {
+        if isBusy, let previous, let target { return "\(previous) → \(target.version)" }
+        var parts: [String] = []
+        if let running { parts.append("Installiert: \(running)") }
+        if activeSlot?.isConfirmed == false { parts.append("im Test") }
+        if let hardware = connection.firmware?.hardware { parts.append(MonitorDeviceInfo.hardwareLabel(hardware)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var hintIsError: Bool {
+        if isBusy { return false }
+        if case .failed = updater.phase { return true }
+        return offerError != nil || (updater.isSupported != false && updater.loadError != nil && isConnected)
+    }
+
+    private var hint: String? {
+        if isBusy { return "Bleib in der Nähe und lass die App geöffnet." }
+        if case .failed(let message) = updater.phase { return message }
+        if let offerError { return offerError }
+        if updater.isSupported == false { return MonitorError.updateUnavailable.localizedDescription }
+        if !isConnected {
+            return "Der Monitor ist nicht verbunden. Verbinden lässt er sich in den ersten 60 Sekunden nach dem "
+                + "Anschliessen und bei laufendem Motor."
+        }
+        return updater.loadError
+    }
 
     @ViewBuilder
-    private var offerSection: some View {
+    private var action: some View {
+        if isBusy {
+            if case .uploading = updater.phase {
+                Button("Abbrechen", role: .cancel) { updater.cancel() }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("firmware.cancel")
+            }
+        } else if offerError != nil, offered == nil {
+            Button("Erneut versuchen") { Task { await loadOffer(force: true) } }
+                .buttonStyle(.bordered)
+                .tint(Theme.Colors.primary)
+        } else if let update, updater.isSupported != false {
+            Button { chosen = update } label: {
+                Text("Jetzt aktualisieren")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.Colors.primary)
+            .disabled(!canInstall)
+            .accessibilityIdentifier("firmware.install.\(update.version)")
+        } else if isConnected, offered == nil, updater.isSupported != false {
+            ProgressView()
+        }
+    }
+
+    // MARK: Steps
+
+    private var stepsSection: some View {
         Section {
-            if let offerError {
-                Text(offerError).font(.subheadline).foregroundStyle(Theme.Colors.accent)
-                Button("Erneut versuchen") { Task { await loadOffer() } }
-                    .tint(Theme.Colors.primary)
-            } else if let offered {
-                if offered.isEmpty {
-                    Text("Der Server hat keine Firmware für diesen Monitor.")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                } else if let running, let newest = offered.first, !FirmwareVersion.isNewer(newest.version, than: running) {
-                    Label("Der Monitor ist auf dem neuesten Stand.", systemImage: "checkmark.circle")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("firmware.current")
-                }
-                ForEach(offered) { firmware in
-                    row(firmware)
-                }
-            } else if isConnected {
-                HStack(spacing: 10) {
+            step(0, "Vom Server laden")
+            step(1, "Auf den Monitor übertragen", detail: uploadDetail)
+            step(2, "Monitor startet neu", detail: currentStep == 2 ? "Er tauscht dabei die Firmware." : nil)
+            step(3, "Neue Firmware bestätigen")
+        }
+    }
+
+    private var currentStep: Int {
+        switch updater.phase {
+        case .uploading: 1
+        case .restarting: 2
+        case .confirming: 3
+        default: 0
+        }
+    }
+
+    private var uploadDetail: String? {
+        guard case .uploading(let sent, let total) = updater.phase else { return nil }
+        return "\(sent / 1024) von \(total / 1024) KB"
+    }
+
+    private func step(_ index: Int, _ text: String, detail: String? = nil) -> some View {
+        HStack(spacing: 12) {
+            Group {
+                if index < currentStep {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                } else if index == currentStep {
                     ProgressView()
-                    Text("Suche Firmware …").foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "circle").foregroundStyle(.tertiary)
                 }
             }
+            .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text)
+                    .fontWeight(index == currentStep ? .semibold : .regular)
+                    .foregroundStyle(index > currentStep ? .secondary : .primary)
+                if let detail {
+                    Text(detail).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(index < currentStep ? "erledigt" : index == currentStep ? "läuft" : "steht aus")
+    }
+
+    // MARK: Changelog
+
+    /// Before an update what it brings, including the versions skipped;
+    /// afterwards what the installed one brought.
+    @ViewBuilder
+    private var changelogSections: some View {
+        if let offered, let running {
+            if let update {
+                let versions = FirmwareChangelog.versions(in: offered, after: running, upTo: update.version)
+                ForEach(versions) { firmware in
+                    changelogSection(firmware, title: versions.count == 1 ? "Was ist neu" : "Neu in \(firmware.version)")
+                }
+            } else if let current = offered.first(where: { FirmwareVersion.isSame($0.version, running) }) {
+                changelogSection(current, title: "Neu in \(current.version)")
+            }
+        }
+    }
+
+    private func changelogSection(_ firmware: ServerFirmware, title: String) -> some View {
+        Section {
+            FirmwareChangelogView(notes: firmware.notes)
         } header: {
-            Text("Verfügbar")
-        } footer: {
-            Text("Die neue Firmware startet zuerst zur Probe. Meldet sich der Monitor danach nicht, oder wird sie "
-                + "nicht bestätigt, startet er beim nächsten Einschalten wieder mit der bisherigen.")
+            HStack {
+                Text(title)
+                Spacer()
+                if let date = firmware.publishedOn { Text(date).font(.footnote).fontWeight(.regular) }
+            }
+        }
+        .accessibilityIdentifier("firmware.changelog.\(firmware.version)")
+    }
+
+    // MARK: All versions
+
+    private func allVersionsSection(_ offered: [ServerFirmware]) -> some View {
+        Section {
+            DisclosureGroup("Alle Versionen", isExpanded: $showsAllVersions) {
+                ForEach(offered) { firmware in row(firmware) }
+            }
+            .tint(.secondary)
+            .accessibilityIdentifier("firmware.all")
         }
     }
 
     private func row(_ firmware: ServerFirmware) -> some View {
         let isRunning = running.map { FirmwareVersion.isSame($0, firmware.version) } ?? false
-        let isNewer = running.map { FirmwareVersion.isNewer(firmware.version, than: $0) } ?? false
-        return HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Version \(firmware.version)").monospacedDigit()
-                if let notes = firmware.notes, !notes.isEmpty {
-                    Text(notes).font(.footnote).foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(firmware.version).fontWeight(.semibold).monospacedDigit()
+                    Text([firmware.publishedOn, "\(firmware.size / 1024) KB"].compactMap { $0 }.joined(separator: " · "))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if isRunning {
+                    Label("Installiert", systemImage: "checkmark").font(.footnote).foregroundStyle(.secondary)
+                } else if firmware.id != update?.id {
+                    // The update itself has the button at the top.
+                    Button("Installieren") { chosen = firmware }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(.secondary)
+                        .disabled(!canInstall)
+                        .accessibilityIdentifier("firmware.install.\(firmware.version)")
                 }
             }
-            Spacer()
-            if downloading == firmware.id {
-                ProgressView()
-            } else if isRunning {
-                Text("Installiert").font(.footnote).foregroundStyle(.secondary)
-            } else {
-                Button(isNewer ? "Aktualisieren" : "Installieren") { chosen = firmware }
-                    .buttonStyle(.bordered)
-                    .tint(isNewer ? Theme.Colors.primary : .secondary)
-                    .disabled(isBusy || !isConnected || updater.isSupported != true)
-                    .accessibilityIdentifier("firmware.install.\(firmware.version)")
-            }
+            FirmwareChangelogView(notes: firmware.notes).font(.footnote)
         }
+        .padding(.vertical, 2)
     }
 
-    /// Asks the board what it is, then the server what it has for it.
-    private func loadOffer() async {
+    // MARK: Loading
+
+    private func loadOffer(force: Bool) async {
         offerError = nil
         do {
-            let info = try await connection.config.deviceInfo()
-            offered = try await NetworkManager.shared.fetchMonitorFirmware(hardware: info.hardwareRevision)
-        } catch MonitorError.notConnected {
-            // Asked again once it is connected.
+            try await catalog.refresh(for: connection.firmware, force: force)
+        } catch is CancellationError {
+            // The board said something new: asked again with that.
         } catch {
-            offerError = error.localizedDescription
+            // A list from earlier is good enough.
+            if offered == nil { offerError = error.localizedDescription }
         }
     }
 
     private func install(_ firmware: ServerFirmware) {
-        downloading = firmware.id
+        offerError = nil
+        previous = running
+        target = firmware
+        downloading = firmware
         Task {
             defer { downloading = nil }
             do {
@@ -182,43 +381,111 @@ struct MonitorFirmwareView: View {
             }
         }
     }
+}
 
-    // MARK: Progress
+/// The points of a changelog.
+struct FirmwareChangelogView: View {
+    let notes: String?
 
-    private var progressSection: some View {
-        Section {
-            switch updater.phase {
-            case .idle:
-                EmptyView()
-            case .uploading(let sent, let total):
-                VStack(alignment: .leading, spacing: 6) {
-                    ProgressView(value: Double(sent), total: Double(max(total, 1)))
-                    Text("Übertrage … \(Int(Double(sent) / Double(max(total, 1)) * 100)) %")
-                        .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+    var body: some View {
+        let lines = FirmwareChangelog.lines(notes)
+        if lines.isEmpty {
+            Text("Zu dieser Version ist nichts beschrieben.").foregroundStyle(.secondary)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    switch line {
+                    case .text(let text):
+                        Text(text)
+                    case .point(let text):
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Circle()
+                                .fill(Theme.Colors.primary)
+                                .frame(width: 5, height: 5)
+                                .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 3 }
+                                .accessibilityHidden(true)
+                            Text(text)
+                        }
+                    }
                 }
-                .accessibilityIdentifier("firmware.progress")
-                Button("Abbrechen", role: .cancel) { updater.cancel() }
-            case .restarting:
-                step("Monitor startet neu und tauscht die Firmware …")
-            case .confirming:
-                step("Bestätige die neue Firmware …")
-            case .done(let version):
-                Label("Firmware \(version) läuft und ist bestätigt.", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                    .accessibilityIdentifier("firmware.done")
-            case .failed(let message):
-                Label(message, systemImage: "exclamationmark.triangle.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.Colors.accent)
-                    .accessibilityIdentifier("firmware.failed")
             }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// The board as a round mark whose ring fills while it takes a new firmware.
+private struct FirmwareEmblem: View {
+    enum State: Equatable {
+        case board, update, working, good, bad
+        case progress(Double)
+    }
+
+    let state: State
+    @ScaledMetric private var size: CGFloat = 92
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var color: Color {
+        switch state {
+        case .good: .green
+        case .bad: Theme.Colors.accent
+        case .board: .secondary
+        default: Theme.Colors.primary
         }
     }
 
-    private func step(_ text: String) -> some View {
-        HStack(spacing: 10) {
-            ProgressView()
-            Text(text).foregroundStyle(.secondary)
+    private var fraction: Double {
+        switch state {
+        case .progress(let value): value
+        case .good, .bad, .update: 1
+        case .board, .working: 0
         }
+    }
+
+    var body: some View {
+        ZStack {
+            Circle().fill(color.opacity(0.12))
+            Circle().stroke(color.opacity(0.18), lineWidth: 5)
+            Circle()
+                .trim(from: 0, to: fraction)
+                .stroke(color, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(reduceMotion ? nil : .smooth, value: fraction)
+            content
+        }
+        .frame(width: size, height: size)
+        .accessibilityElement(children: .ignore)
+        .accessibilityHidden(!isProgress)
+        .accessibilityLabel("Übertragung")
+        .accessibilityValue("\(Int(fraction * 100)) Prozent")
+    }
+
+    private var isProgress: Bool {
+        if case .progress = state { return true }
+        return false
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch state {
+        case .progress(let value):
+            Text("\(Int(value * 100)) %")
+                .font(.headline)
+                .monospacedDigit()
+                .foregroundStyle(color)
+        case .working:
+            ProgressView().controlSize(.large)
+        case .board: symbol("cpu")
+        case .update: symbol("arrow.down")
+        case .good: symbol("checkmark")
+        case .bad: symbol("exclamationmark")
+        }
+    }
+
+    private func symbol(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: size * 0.36, weight: .semibold))
+            .foregroundStyle(color)
+            .contentTransition(.symbolEffect(.replace))
     }
 }

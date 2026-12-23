@@ -249,7 +249,14 @@ nonisolated struct ServerFirmware: Decodable, Equatable, Sendable, Identifiable 
     var version: String
     var size: Int
     var sha256: String
+    /// What is new; see `FirmwareChangelog`.
     var notes: String?
+    var publishedAt: String?
+
+    @MainActor var publishedOn: String? {
+        guard let publishedAt, let date = try? Date(publishedAt, strategy: .iso8601) else { return nil }
+        return date.formatted(.dateTime.day().month(.wide).year().locale(Formatters.displayLocale))
+    }
 
     /// Checks a download against what the server listed and reads it.
     func image(from data: Data) throws -> FirmwareImage {
@@ -438,6 +445,7 @@ final class MonitorFirmwareUpdater: ObservableObject {
 
     func install(_ image: FirmwareImage) {
         guard !phase.isBusy else { return }
+        phase = .uploading(sent: 0, total: image.data.count)
         task = Task { [weak self] in await self?.run(image) }
     }
 
@@ -447,7 +455,6 @@ final class MonitorFirmwareUpdater: ObservableObject {
 
     private func run(_ image: FirmwareImage) async {
         do {
-            phase = .uploading(sent: 0, total: image.data.count)
             try await client.upload(image) { [weak self] sent in
                 self?.phase = .uploading(sent: sent, total: image.data.count)
             }

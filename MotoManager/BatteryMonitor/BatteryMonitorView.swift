@@ -249,6 +249,7 @@ struct UnlinkedBatteryView: View {
 struct MonitorDashboard: View {
     @ObservedObject var connection: BatteryMonitorConnection
     @ObservedObject var history: BatteryHistoryModel
+    @ObservedObject private var catalog = MonitorFirmwareCatalog.shared
     /// The last values this iPhone heard, connected or from a broadcast.
     var heard: BatterySnapshot?
     /// The simulated board: its values are not passed on to the server.
@@ -256,9 +257,20 @@ struct MonitorDashboard: View {
     var onRename: (String) -> Void = { _ in }
     let onUnlink: () -> Void
 
+    init(connection: BatteryMonitorConnection, history: BatteryHistoryModel, heard: BatterySnapshot? = nil,
+         isDemo: Bool = false, onRename: @escaping (String) -> Void = { _ in }, onUnlink: @escaping () -> Void) {
+        self.connection = connection
+        self.history = history
+        self.heard = heard
+        self.isDemo = isDemo
+        self.onRename = onRename
+        self.onUnlink = onUnlink
+    }
+
     var body: some View {
         List {
             connectionSection
+            if let update = catalog.update(for: connection.firmware) { updateSection(update) }
             if let measurement = connection.liveMeasurement {
                 liveSection(measurement)
             } else {
@@ -276,6 +288,31 @@ struct MonitorDashboard: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .task(id: connection.firmware) { try? await catalog.refresh(for: connection.firmware) }
+    }
+
+    private func updateSection(_ update: ServerFirmware) -> some View {
+        Section {
+            NavigationLink {
+                MonitorFirmwareView(connection: connection)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "arrow.down")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .background(Theme.Colors.primary, in: Circle())
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Firmware \(update.version) verfügbar").fontWeight(.semibold)
+                        if let running = connection.firmware?.version {
+                            Text("Installiert ist \(running)").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+            .accessibilityIdentifier("monitor.firmwareUpdate")
+        }
     }
 
     // MARK: Connection
@@ -332,6 +369,7 @@ struct MonitorSettingsView: View {
     @ObservedObject var connection: BatteryMonitorConnection
     var isDemo = false
     @ObservedObject private var relay = BatteryTelemetryRelay.shared
+    @ObservedObject private var catalog = MonitorFirmwareCatalog.shared
     var onRename: (String) -> Void = { _ in }
     let onUnlink: () -> Void
 
@@ -399,7 +437,7 @@ struct MonitorSettingsView: View {
                 + "ein anderes Relais."
         }
         var text = "Solange die App geöffnet ist oder der Monitor verbunden ist, gehen Spannung, Ladezustand "
-            + "und Zustand an deinen MotoManager-Server."
+            + "und Zustand an deinen MotoManager-Server, dazu die Firmware-Version des Monitors."
         if relay.pendingCount > 0 {
             text += " \(relay.pendingCount) Messwerte warten auf eine Verbindung."
         } else if let sent = relay.lastSentAt {
@@ -421,7 +459,15 @@ struct MonitorSettingsView: View {
             NavigationLink {
                 MonitorFirmwareView(connection: connection)
             } label: {
-                Label("Firmware aktualisieren", systemImage: "arrow.down.circle")
+                HStack {
+                    Label("Firmware", systemImage: "cpu")
+                    Spacer()
+                    if let update = catalog.update(for: connection.firmware) {
+                        FirmwareUpdateBadge(text: "Update \(update.version)")
+                    } else if let running = connection.firmware?.version {
+                        Text(running).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
             }
             .accessibilityIdentifier("monitor.firmware")
         } header: {

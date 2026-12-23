@@ -389,11 +389,13 @@ nonisolated struct MonitorDeviceInfo: Equatable, Sendable {
         settingsWereDiscarded = flags & 0x02 != 0
     }
 
-    var hardwareLabel: String {
-        switch hardwareRevision {
+    var hardwareLabel: String { Self.hardwareLabel(hardwareRevision) }
+
+    static func hardwareLabel(_ revision: Int) -> String {
+        switch revision {
         case 0: "DK mit Testplatine"
         case 1: "Rev A"
-        default: "Revision \(hardwareRevision)"
+        default: "Revision \(revision)"
         }
     }
 

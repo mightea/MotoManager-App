@@ -27,6 +27,7 @@ struct WorkshopView: View {
     @State private var showingBatteryMonitor = false
     @State private var serverBattery: BatterySnapshot?
     @ObservedObject private var monitorHub = BatteryMonitorHub.shared
+    @ObservedObject private var firmwareCatalog = MonitorFirmwareCatalog.shared
     @State private var showingDocumentImporter = false
     @State private var isUploadingDocument = false
     @State private var documentUploadError: String?
@@ -417,6 +418,7 @@ struct WorkshopView: View {
 
     private var batteryMonitorSection: some View {
         let key = BatteryMonitorHub.bikeKey(motorcycleId: viewModel.motorcycle.id)
+        let board = monitorHub.link(for: key)?.firmware
         // What was heard here or what the server has, whichever is newer.
         let snapshot = [monitorHub.latest[key], serverBattery]
             .compactMap { $0 }
@@ -424,7 +426,8 @@ struct WorkshopView: View {
         return Section {
             Button { showingBatteryMonitor = true } label: {
                 BatterySummaryRow(snapshot: snapshot, isLinked: monitorHub.link(for: key) != nil,
-                                  isConnected: monitorHub.connectedKeys.contains(key))
+                                  isConnected: monitorHub.connectedKeys.contains(key),
+                                  hasFirmwareUpdate: firmwareCatalog.update(for: board) != nil)
                     .contentShape(Rectangle())
             }
             .tint(Theme.Colors.primary)
@@ -432,6 +435,7 @@ struct WorkshopView: View {
         } header: {
             sectionHeader("Batterie")
         }
+        .task(id: board) { try? await firmwareCatalog.refresh(for: board) }
         .task(id: viewModel.motorcycle.id) {
             let id = viewModel.motorcycle.id, days = BatteryHistoryScale.defaultDays
             serverBattery = NetworkManager.shared.cachedBattery(motorcycleId: id, days: days)?.latest?.snapshot

@@ -584,6 +584,16 @@ class NetworkManager {
         try await get("/api/battery-firmware?hardware=\(hardware)")
     }
 
+    /// Tells the server which firmware the board on a bike runs.
+    func reportMonitorFirmware(motorcycleId: Int, firmware: BoardFirmware, name: String) async throws {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "firmwareVersion": firmware.version, "hardware": firmware.hardware, "name": name,
+        ])
+        let request = try makeRequest(path: "/api/motorcycles/\(motorcycleId)/battery/firmware", method: "PUT",
+                                      authorized: true, jsonBody: body)
+        _ = try await performRequest(request)
+    }
+
     func downloadMonitorFirmware(id: Int) async throws -> Data {
         try await fetchBlob(url: "/api/battery-firmware/\(id)/download")
     }

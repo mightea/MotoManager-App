@@ -257,8 +257,9 @@ final class CoreBluetoothMonitorTransport: NSObject, MonitorTransport {
     private var smpBuffer = Data()
     private var smpTimeout: Task<Void, Never>?
 
-    /// One request at a time per characteristic.
-    private var pendingReads: [CBUUID: CheckedContinuation<Data, Error>] = [:]
+    /// One request at a time per characteristic; who asks for a value that is
+    /// already on its way gets the same answer.
+    private var pendingReads: [CBUUID: [CheckedContinuation<Data, Error>]] = [:]
     private var pendingWrites: [CBUUID: CheckedContinuation<Void, Error>] = [:]
 
     /// Pairing shows a system dialog, so requests get time.
@@ -359,7 +360,7 @@ final class CoreBluetoothMonitorTransport: NSObject, MonitorTransport {
         smpPending?.resume(throwing: error)
         smpPending = nil
         smpBuffer = Data()
-        pendingReads.values.forEach { $0.resume(throwing: error) }
+        pendingReads.values.joined().forEach { $0.resume(throwing: error) }
         pendingReads = [:]
         pendingWrites.values.forEach { $0.resume(throwing: error) }
         pendingWrites = [:]
@@ -375,11 +376,13 @@ final class CoreBluetoothMonitorTransport: NSObject, MonitorTransport {
 
     func read(_ characteristic: MonitorConfigCharacteristic) async throws -> Data {
         let (peripheral, target) = try target(characteristic)
-        guard pendingReads[target.uuid] == nil else { throw MonitorError.other("Anfrage läuft bereits.") }
+        if pendingReads[target.uuid] != nil {
+            return try await withCheckedThrowingContinuation { pendingReads[target.uuid]?.append($0) }
+        }
         let timeout = startTimeout(for: target.uuid)
         defer { timeout.cancel() }
         return try await withCheckedThrowingContinuation { continuation in
-            pendingReads[target.uuid] = continuation
+            pendingReads[target.uuid] = [continuation]
             peripheral.readValue(for: target)
         }
     }
@@ -447,7 +450,7 @@ final class CoreBluetoothMonitorTransport: NSObject, MonitorTransport {
         Task { [weak self] in
             try? await Task.sleep(for: Self.requestTimeout)
             guard !Task.isCancelled, let self else { return }
-            self.pendingReads.removeValue(forKey: uuid)?.resume(throwing: MonitorError.timeout)
+            self.pendingReads.removeValue(forKey: uuid)?.forEach { $0.resume(throwing: MonitorError.timeout) }
             self.pendingWrites.removeValue(forKey: uuid)?.resume(throwing: MonitorError.timeout)
         }
     }
@@ -526,11 +529,12 @@ extension CoreBluetoothMonitorTransport: CBPeripheralDelegate {
             if let value = characteristic.value, error == nil { smpReceived(value) }
             return
         }
-        guard let continuation = pendingReads.removeValue(forKey: characteristic.uuid) else { return }
+        guard let waiting = pendingReads.removeValue(forKey: characteristic.uuid) else { return }
         if let error {
-            continuation.resume(throwing: Self.map(error))
+            waiting.forEach { $0.resume(throwing: Self.map(error)) }
         } else {
-            continuation.resume(returning: characteristic.value ?? Data())
+            let value = characteristic.value ?? Data()
+            waiting.forEach { $0.resume(returning: value) }
         }
     }
 

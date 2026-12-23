@@ -1221,3 +1221,135 @@ struct ServerFirmwareTests {
         #expect(throws: FirmwareUpdateError.damagedDownload) { try firmware.image(from: data.dropLast()) }
     }
 }
+
+// MARK: - Update notice and report
+
+@MainActor
+struct MonitorFirmwareCatalogTests {
+    private func firmware(_ version: String, notes: String? = nil) -> ServerFirmware {
+        ServerFirmware(id: version.hashValue, hardware: 0, version: version, size: 1, sha256: "", notes: notes)
+    }
+
+    @Test func offersOnlyANewerVersionAndAsksTheServerSparingly() async throws {
+        var asked: [Int] = []
+        var time = Date(timeIntervalSince1970: 1_800_000_000)
+        let catalog = MonitorFirmwareCatalog(
+            fetch: { asked.append($0); return [self.firmware("0.2.10"), self.firmware("0.2.8")] },
+            serverPrefix: { "server_" }, now: { time })
+        let old = BoardFirmware(version: "0.2.7", hardware: 0)
+        #expect(catalog.update(for: old) == nil)
+        try await catalog.refresh(for: nil)
+        try await catalog.refresh(for: old)
+        try await catalog.refresh(for: old)
+        #expect(asked == [0])
+        #expect(catalog.update(for: old)?.version == "0.2.10")
+        #expect(catalog.update(for: BoardFirmware(version: "0.2.10", hardware: 0)) == nil)
+        // Another variant has its own images.
+        #expect(catalog.offered(for: BoardFirmware(version: "0.2.7", hardware: 1)) == nil)
+        time += MonitorFirmwareCatalog.refreshInterval
+        try await catalog.refresh(for: old)
+        #expect(asked == [0, 0])
+    }
+
+    @Test func readsAChangelogAndCollectsTheSkippedVersions() {
+        #expect(FirmwareChangelog.lines("Mehr Laufzeit.\r\n\n- Funkt seltener\n* Schläft tiefer\n-5 °C geht")
+            == [.text("Mehr Laufzeit."), .point("Funkt seltener"), .point("Schläft tiefer"), .text("-5 °C geht")])
+        #expect(FirmwareChangelog.lines(nil).isEmpty)
+        let offered = ["0.3.0", "0.2.10", "0.2.8", "0.2.7"].map { firmware($0) }
+        #expect(FirmwareChangelog.versions(in: offered, after: "0.2.7", upTo: "0.2.10").map(\.version)
+            == ["0.2.10", "0.2.8"])
+    }
+}
+
+@MainActor
+struct MonitorFirmwareReportTests {
+    private final class Server {
+        var reports: [String] = []
+        var error: Error?
+    }
+
+    private func waitFor(_ condition: () -> Bool) async {
+        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    private func makeHub(_ server: Server, defaults: UserDefaults, relay: BatteryTelemetryRelay,
+                         board: MockMonitorTransport) -> BatteryMonitorHub {
+        BatteryMonitorHub(
+            defaults: defaults, sessionsRoot: FileManager.default.temporaryDirectory, makeTransport: { _ in board },
+            relay: relay,
+            reportFirmware: { id, firmware, name in
+                if let error = server.error { throw error }
+                server.reports.append("\(id) \(firmware.version) \(firmware.hardware) \(name)")
+            },
+            serverPrefix: { "server_" }, requestBluetooth: {})
+    }
+
+    private func makeRelay(_ defaults: UserDefaults) -> BatteryTelemetryRelay {
+        BatteryTelemetryRelay(
+            defaults: defaults,
+            queueURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json"),
+            uploadDelay: .seconds(3600), uploader: { _ in })
+    }
+
+    private func reconnect(_ board: MockMonitorTransport) {
+        board.dropConnection()
+    }
+
+    @Test func tellsTheServerOnceWhatTheBoardRunsAndRemembersIt() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "firmware-report-\(UUID().uuidString)"))
+        let (server, relay) = (Server(), makeRelay(defaults))
+        let board = MockMonitorTransport(measurementInterval: nil)
+        let key = "server_7"
+        let hub = makeHub(server, defaults: defaults, relay: relay, board: board)
+        hub.setEnabled(true)
+        hub.setLink(MonitorLink(peripheralId: UUID(), deviceName: "moto-monitor A941", linkedAt: Date()), for: key)
+
+        // Offline first: the next connection tries again.
+        server.error = APIError.offline
+        let connection = try #require(hub.connection(for: key, bikeName: "BMW"))
+        connection.watch()
+        await waitFor { hub.link(for: key)?.firmware != nil }
+        #expect(connection.firmware?.version == "0.2.0")
+        #expect(hub.link(for: key)?.reportedFirmware == nil)
+        try await Task.sleep(for: .milliseconds(50))
+        server.error = nil
+        reconnect(board)
+        await waitFor { hub.link(for: key)?.reportedFirmware != nil }
+        #expect(server.reports == ["7 0.2.0 \(connection.firmware?.hardware ?? -1) moto-monitor A941"])
+
+        // The same again is not news.
+        reconnect(board)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(server.reports.count == 1)
+
+        // Known after a restart without a connection.
+        let restarted = makeHub(server, defaults: defaults, relay: relay, board: MockMonitorTransport(measurementInterval: nil))
+        #expect(restarted.link(for: key)?.firmware?.version == "0.2.0")
+        #expect(restarted.connection(for: key, bikeName: "BMW")?.firmware?.version == "0.2.0")
+    }
+
+    @Test func sendsNothingForTheDemoBoardOrWhenPassingOnIsOff() async throws {
+        for isDemo in [true, false] {
+            let defaults = try #require(UserDefaults(suiteName: "firmware-report-\(UUID().uuidString)"))
+            let (server, relay) = (Server(), makeRelay(defaults))
+            relay.isEnabled = isDemo
+            let key = "server_7"
+            let hub = makeHub(server, defaults: defaults, relay: relay,
+                              board: MockMonitorTransport(measurementInterval: nil))
+            hub.setEnabled(true)
+            hub.setLink(MonitorLink(peripheralId: isDemo ? MockMonitorTransport.demoIdentifier : UUID(),
+                                    deviceName: "x", linkedAt: Date()), for: key)
+            hub.connection(for: key, bikeName: "BMW")?.watch()
+            await waitFor { hub.link(for: key)?.firmware != nil }
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(hub.link(for: key)?.firmware != nil)
+            #expect(server.reports.isEmpty)
+        }
+    }
+
+    @Test func readsLinksStoredBeforeThereWasAFirmwareVersion() throws {
+        let json = #"{"peripheralId":"00000000-0000-4000-8000-000000000001","deviceName":"x","linkedAt":0}"#
+        let link = try JSONDecoder().decode(MonitorLink.self, from: Data(json.utf8))
+        #expect(link.firmware == nil && link.firmwareReportedAt == nil)
+    }
+}

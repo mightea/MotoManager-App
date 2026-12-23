@@ -142,6 +142,8 @@ struct BatterySummaryRow: View {
     let isLinked: Bool
     /// That board is connected right now, so the values are live.
     var isConnected = false
+    /// The server has a newer firmware for the board.
+    var hasFirmwareUpdate = false
 
     var body: some View {
         if snapshot == nil && !isLinked {
@@ -154,9 +156,12 @@ struct BatterySummaryRow: View {
                     .foregroundStyle(status.color)
                     .frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(status.label)
-                        .scaledFont(13, weight: .semibold)
-                        .foregroundStyle(status.color)
+                    HStack(spacing: 6) {
+                        Text(status.label)
+                            .scaledFont(13, weight: .semibold)
+                            .foregroundStyle(status.color)
+                        if hasFirmwareUpdate { FirmwareUpdateBadge(text: "Update") }
+                    }
                     HStack(spacing: 5) {
                         Circle()
                             .fill(isConnected ? Color.green : Color.secondary)

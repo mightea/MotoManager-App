@@ -7,6 +7,11 @@ struct MonitorLink: Codable, Equatable {
     var peripheralId: UUID
     var deviceName: String
     var linkedAt: Date
+    /// What the board ran when it was last connected.
+    var firmware: BoardFirmware?
+    /// What the server was last told about it, and when.
+    var reportedFirmware: BoardFirmware?
+    var firmwareReportedAt: Date?
 
     var isDemo: Bool { peripheralId == MockMonitorTransport.demoIdentifier }
 }
@@ -42,7 +47,16 @@ final class BatteryMonitorHub: ObservableObject {
     private let relay: BatteryTelemetryRelay?
     /// Makes iOS ask for Bluetooth if it has not asked yet.
     private let requestBluetooth: @MainActor () -> Void
+    typealias FirmwareReporter = (_ motorcycleId: Int, _ firmware: BoardFirmware, _ name: String) async throws -> Void
+    private let reportFirmware: FirmwareReporter
+    private let currentServerPrefix: () -> String
+    /// Bikes whose report is on its way.
+    private var reporting: Set<String> = []
     private var isAppActive = false
+
+    /// An unchanged version is told again after this long, so the server
+    /// knows it is still current.
+    static let firmwareReportInterval: TimeInterval = 24 * 3600
 
     private static let enabledKey = "com.motomanager.batteryMonitor.enabled"
     private static let linksKey = "com.motomanager.batteryMonitor.links"
@@ -52,10 +66,16 @@ final class BatteryMonitorHub: ObservableObject {
          sessionsRoot: URL? = nil,
          makeTransport: ((MonitorLink) -> MonitorTransport)? = nil,
          relay: BatteryTelemetryRelay? = nil,
+         reportFirmware: FirmwareReporter? = nil,
+         serverPrefix: (() -> String)? = nil,
          requestBluetooth: @escaping @MainActor () -> Void = { MonitorCentral.shared.requestPermission() }) {
         self.defaults = defaults
         self.relay = relay
         self.requestBluetooth = requestBluetooth
+        currentServerPrefix = serverPrefix ?? { Self.serverPrefix() }
+        self.reportFirmware = reportFirmware ?? {
+            try await NetworkManager.shared.reportMonitorFirmware(motorcycleId: $0, firmware: $1, name: $2)
+        }
         self.sessionsRoot = sessionsRoot ?? URL.applicationSupportDirectory.appendingPathComponent("MonitorSessions")
         self.makeTransport = makeTransport ?? { link in
             if link.isDemo { return MockMonitorTransport() }
@@ -151,7 +171,7 @@ final class BatteryMonitorHub: ObservableObject {
         guard let link = links[key] else { return nil }
         let connection = BatteryMonitorConnection(
             bikeName: bikeName, deviceName: link.deviceName, transport: makeTransport(link),
-            sessionsDirectory: sessionsDirectory(for: key),
+            sessionsDirectory: sessionsDirectory(for: key), firmware: link.firmware,
             onRecordingChanged: { [weak self] url in self?.noteRecording(url, key: key, bikeName: bikeName) })
         if let motorcycleId = Self.motorcycleId(ofKey: key) {
             let passesOn = !link.isDemo
@@ -161,6 +181,7 @@ final class BatteryMonitorHub: ObservableObject {
                            passOn: passesOn)
             }
         }
+        connection.onFirmware = { [weak self] firmware in self?.noteFirmware(firmware, for: key) }
         connection.onConnectedChanged = { [weak self] connected in
             if connected { self?.connectedKeys.insert(key) } else { self?.connectedKeys.remove(key) }
         }
@@ -176,7 +197,50 @@ final class BatteryMonitorHub: ObservableObject {
     func setAppActive(_ active: Bool) {
         isAppActive = active
         updateListening()
-        if active { relay?.uploadSoon() }
+        if active {
+            relay?.uploadSoon()
+            links.keys.forEach(reportFirmwareIfDue)
+        }
+    }
+
+    /// The board said what it runs: remembered for the time it is not
+    /// connected, and passed on.
+    private func noteFirmware(_ firmware: BoardFirmware, for key: String) {
+        guard let link = links[key] else { return }
+        if link.firmware != firmware {
+            links[key]?.firmware = firmware
+            persistLinks()
+        }
+        reportFirmwareIfDue(for: key)
+    }
+
+    /// Tells the server which firmware the board runs, unless it knows.
+    /// Belongs to passing values on: switched off there, nothing is sent.
+    /// Without a connection the next start or connection tries again.
+    private func reportFirmwareIfDue(for key: String) {
+        guard isEnabled, relay?.isEnabled == true, let link = links[key], !link.isDemo, let firmware = link.firmware,
+              key.hasPrefix(currentServerPrefix()), let motorcycleId = Self.motorcycleId(ofKey: key),
+              !reporting.contains(key) else { return }
+        if link.reportedFirmware == firmware, let at = link.firmwareReportedAt,
+           Date().timeIntervalSince(at) < Self.firmwareReportInterval { return }
+        reporting.insert(key)
+        Task {
+            var isSent = false
+            do {
+                try await reportFirmware(motorcycleId, firmware, link.deviceName)
+                isSent = true
+            } catch {
+                AppLog.debug("Monitor firmware not reported: \(error.localizedDescription)")
+            }
+            reporting.remove(key)
+            // Not if the bike got another board meanwhile.
+            guard isSent, links[key]?.peripheralId == link.peripheralId else { return }
+            links[key]?.reportedFirmware = firmware
+            links[key]?.firmwareReportedAt = Date()
+            persistLinks()
+            // It may have been updated while the report was under way.
+            reportFirmwareIfDue(for: key)
+        }
     }
 
     /// Keeps the values for the summary and hands them to the relay.
@@ -205,7 +269,7 @@ final class BatteryMonitorHub: ObservableObject {
     }
 
     private func heard(_ broadcast: BTHomePreview, from peripheralId: UUID, rssi: Int) {
-        let prefix = Self.serverPrefix()
+        let prefix = currentServerPrefix()
         for (key, link) in links where link.peripheralId == peripheralId && key.hasPrefix(prefix) {
             guard let motorcycleId = Self.motorcycleId(ofKey: key),
                   let reading = RelayReading(bikeKey: key, motorcycleId: motorcycleId, recordedAt: Date(),
@@ -266,6 +330,8 @@ final class BatteryMonitorConnection: ObservableObject {
 
     let bikeName: String
     @Published fileprivate(set) var deviceName: String
+    /// What the board runs, or ran when it was last connected.
+    @Published private(set) var firmware: BoardFirmware?
     let transport: MonitorTransport
     let sessionsDirectory: URL
 
@@ -282,14 +348,19 @@ final class BatteryMonitorConnection: ObservableObject {
     var onMeasurement: ((MonitorMeasurement, Date) -> Void)?
     /// The board got connected or the connection ended.
     var onConnectedChanged: ((Bool) -> Void)?
+    /// The board said what it runs, after every time it connects.
+    var onFirmware: ((BoardFirmware) -> Void)?
+    private var firmwareTask: Task<Void, Never>?
     private let now: () -> Date
 
     init(bikeName: String, deviceName: String, transport: MonitorTransport, sessionsDirectory: URL,
+         firmware: BoardFirmware? = nil,
          onRecordingChanged: @escaping (URL?) -> Void = { _ in }, now: @escaping () -> Date = Date.init) {
         self.bikeName = bikeName
         self.deviceName = deviceName
         self.transport = transport
         self.sessionsDirectory = sessionsDirectory
+        self.firmware = firmware
         self.onRecordingChanged = onRecordingChanged
         self.now = now
         transport.onEvent = { [weak self] event in self?.handle(event) }
@@ -342,6 +413,8 @@ final class BatteryMonitorConnection: ObservableObject {
             if new == .connected {
                 problem = nil
                 recorder?.mark("connected")
+                firmwareTask?.cancel()
+                firmwareTask = Task { [weak self] in await self?.readFirmware() }
             } else if old == .connected {
                 // The rest of a cut-off line will not arrive any more.
                 if let partial = splitter.flush() { accept(partial) }
@@ -353,6 +426,26 @@ final class BatteryMonitorConnection: ObservableObject {
         case .problem(let error):
             problem = error
             recorder?.mark("problem: \(error.localizedDescription)")
+        }
+    }
+
+    /// Asks the board what it runs. The log is up before the other services
+    /// are found, so it may take a few tries. An older firmware cannot say.
+    func readFirmware() async {
+        for _ in 0..<20 {
+            do {
+                let info = try await config.deviceInfo()
+                let new = BoardFirmware(version: info.firmwareVersion, hardware: info.hardwareRevision)
+                if firmware != new { firmware = new }
+                onFirmware?(new)
+                return
+            } catch MonitorError.notConnected {
+                guard state == .connected else { return }
+                try? await Task.sleep(for: .milliseconds(500))
+                if Task.isCancelled { return }
+            } catch {
+                return
+            }
         }
     }
 
