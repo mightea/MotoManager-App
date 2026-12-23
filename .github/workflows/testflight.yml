@@ -54,11 +54,14 @@ permissions:
 env:
   SCHEME: MotoManager
   PROJECT: MotoManager.xcodeproj
+  # App Store Connect requires the iOS 27 SDK from April 2027 (ITMS-90725).
+  # Pinned, so a new default on the runner image never changes a release.
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 jobs:
   test:
     name: Unit tests
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -68,19 +71,25 @@ jobs:
       - name: Run tests
         run: |
           set -o pipefail
-          DEVICE=$(xcrun simctl list devices available | grep -oE 'iPhone [0-9]+( Pro)?' | sort -Vr | head -1)
-          echo "Testing on simulator: ${DEVICE:?no iPhone simulator available}"
+          # The image carries several iOS runtimes: take the newest iPhone of
+          # the one that matches the selected SDK, by id.
+          SDK=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          DEVICE=$(xcrun simctl list devices available --json | jq -r --arg rt "iOS-${SDK//./-}" '
+            [.devices | to_entries[] | select(.key | endswith($rt)) | .value[]
+             | select(.name | test("^iPhone [0-9]+( Pro)?$"))]
+            | sort_by(.name) | last | .udid // empty')
+          echo "Testing on iOS $SDK simulator ${DEVICE:?no iPhone simulator for this SDK}"
           xcodebuild test \
             -project "$PROJECT" \
             -scheme "$SCHEME" \
-            -destination "platform=iOS Simulator,name=$DEVICE" \
+            -destination "platform=iOS Simulator,id=$DEVICE" \
             CODE_SIGNING_ALLOWED=NO \
             | tail -100
 
   upload:
     name: Archive & upload to TestFlight
     needs: test
-    runs-on: macos-26
+    runs-on: xcode-27
     environment: testflight
     outputs:
       marketing_version: ${{ steps.version.outputs.marketing_version }}
