@@ -12,9 +12,16 @@ jumper JP1 and AGM was added:
 
 - `chemistry` (settings offset 1) is the **battery type**: 1 = flooded lead-acid (default),
   2 = LiFePO4, 3 = AGM. 0 ("follow JP1") no longer exists and is rejected.
-- A third profile for **AGM** at offset 32: the settings are **40 bytes**, settings version 2.
-- Device info: `protocol_version` 2, `settings_version` 2, `chemistry_active` 1/2/3, `flags`
+- A third profile for **AGM** at offset 32: the settings are **40 bytes** (settings version 2 at first, now 3).
+- Device info: `protocol_version` 2, `settings_version` 3, `chemistry_active` 1/2/3, `flags`
   bit 0 (JP1) always 0.
+
+**Settings version 3** (firmware 0.2.4 and later) keeps the layout of version 2, but
+`ripple_threshold_mv` is an **RMS** value (default 25, range 5 – 500) instead of peak-to-peak. The
+firmware converts stored version 2 settings at boot (threshold back to 25 mV, the rest kept) and
+rejects version 2 writes. Since 0.2.1 `parked_adv_interval_s` is 2 – 10 s, because legacy
+advertising allows at most 10.24 s. The app reads and writes version 3 only; for an older board it
+asks for a firmware update.
 
 No protocol 1 board was ever deployed, so the app does not read protocol 1: it reports the version
 it found and asks for a firmware update.
@@ -57,7 +64,7 @@ All multi-byte values are little-endian. Voltages are in millivolts at the batte
 | Offset | Size | Field | Meaning |
 |---|---|---|---|
 | 0 | 1 | `protocol_version` | 2. Raised when this table or the command set changes incompatibly |
-| 1 | 1 | `settings_version` | version of the settings struct the firmware uses (2) |
+| 1 | 1 | `settings_version` | version of the settings struct the firmware uses (3) |
 | 2 | 1 | `fw_major` | firmware version |
 | 3 | 1 | `fw_minor` | |
 | 4 | 1 | `fw_patch` | |
@@ -77,14 +84,14 @@ raw value.
 
 | Offset | Size | Type | Field | Unit | Default | Range |
 |---|---|---|---|---|---|---|
-| 0 | 1 | u8 | `settings_version` | | 2 | must be 2 |
+| 0 | 1 | u8 | `settings_version` | | 3 | must be 3 |
 | 1 | 1 | u8 | `chemistry` (battery type) | | 1 | 1 = flooded lead-acid, 2 = LiFePO4, 3 = AGM (also pure-lead TPPL) |
-| 2 | 2 | u16 | `ripple_threshold_mv` | mV peak-to-peak | 100 (to be measured) | 10 – 2000 |
+| 2 | 2 | u16 | `ripple_threshold_mv` | mV RMS | 25 | 5 – 500 |
 | 4 | 1 | u8 | `running_on_readings` | readings | 2 | 1 – 10 |
 | 5 | 1 | u8 | `running_off_readings` | readings | 3 | 1 – 10 |
 | 6 | 2 | u16 | `crank_trigger_drop_mv` | mV | 1000 | 300 – 3000 |
 | 8 | 2 | u16 | `crank_min_duration_ms` | ms | 200 | 50 – 1000 |
-| 10 | 2 | u16 | `parked_adv_interval_s` | s | 30 | 10 – 600 |
+| 10 | 2 | u16 | `parked_adv_interval_s` | s | 10 | 2 – 10 |
 | 12 | 1 | i8 | `tx_power_dbm` | dBm | 0 | −20 – +8 |
 | 13 | 1 | u8 | `reserved` | | 0 | must be 0 |
 | 14 | 2 | u16 | `gain_correction` | × 0.0001 | 10000 (= 1.0000) | 9500 – 10500 |
@@ -105,7 +112,7 @@ Cross-field rules, for each of the three profiles: `charge_ok_mv < overvoltage_m
 `crank_replace_mv <= crank_good_mv`.
 
 Meaning:
-- `ripple_threshold_mv`: alternator ripple on VSENSE above which a reading counts as "engine
+- `ripple_threshold_mv`: RMS alternator ripple on VSENSE above which a reading counts as "engine
   running". `running_on_readings` consecutive readings above it switch Running on,
   `running_off_readings` consecutive readings below it switch it off.
 - `crank_trigger_drop_mv`: drop below the last reading that starts a crank capture.
@@ -206,7 +213,7 @@ present **or** the name starts with `moto-monitor`. Nothing else is listed: othe
 
 **The DK test firmware uses no encryption and no pairing:** anyone in range can change the
 settings while the board is connectable. It is connectable only for 60 s after power-up and while
-the engine runs; parked, it advertises every 30 s and cannot be connected to. What follows is the
+the engine runs; parked, it advertises every 10 s (default) and cannot be connected to. What follows is the
 plan for rev A.
 
 - All four characteristics need an encrypted link: `BT_GATT_PERM_READ_ENCRYPT` /
@@ -235,7 +242,7 @@ struct mm_profile {
 } __packed;
 
 struct mm_settings {
-	uint8_t  version;              /* MM_SETTINGS_VERSION = 2 */
+	uint8_t  version;              /* MM_SETTINGS_VERSION = 3 */
 	uint8_t  battery;              /* 1 lead-acid, 2 LiFePO4, 3 AGM */
 	uint16_t ripple_threshold_mv;
 	uint8_t  running_on_readings;
@@ -261,12 +268,12 @@ read callback is `bt_gatt_attr_read()` on the live struct.
 ## Open questions for the firmware side
 
 1. **Running detection.** The test firmware uses voltage levels (`run_on` / `run_off` per
-   chemistry); the plan is alternator ripple. This proposal only carries the ripple threshold. Is
+   chemistry); the plan is alternator ripple. *Decided 2026-12-14: RMS, see settings version 3.* This proposal only carries the ripple threshold. Is
    peak-to-peak in mV the right quantity (or RMS), and what is a sensible default and range once
    ripple has been measured on a bike? Should the voltage levels stay configurable as a fallback?
 2. **Crank rating.** Should "skip the first ~50 ms" (inrush) and the ~4 V "lost connection" floor
    be settings too? Are the LiFePO4 crank thresholds wanted at all (no rating yet)?
-3. **Parked advertising interval.** Default 30 s or 60 s (PLAN §7)? Is 10 – 600 s the right range?
+3. **Parked advertising interval.** *Decided: 2 – 10 s, default 10 s.* Default 30 s or 60 s (PLAN §7)? Is 10 – 600 s the right range?
 4. **TX power.** Which steps does the firmware accept on the nRF54L15, and is rounding down
    acceptable, or should unsupported values be rejected?
 5. **Charging.** PLAN names "< 13.3 V not charging" and "13.8 – 14.6 V OK"; the test firmware has

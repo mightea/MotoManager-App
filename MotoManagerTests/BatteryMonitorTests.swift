@@ -64,6 +64,23 @@ struct MonitorLogParserTests {
         #expect(m.crankMinimum == 10.12)
     }
 
+    /// Firmware 0.2.10: RMS ripple, and "on charger" in place of "parked".
+    @Test func parsesTheMeasurementLineOnACharger() throws {
+        let line = MonitorLogParser.parse(
+            "[00:20:10.000,000] <inf> moto: #605  13.590 V (raw 13.614, VREF 1252 mV)  ripple rms  13 mV (p-p  64)  "
+                + "AGM SoC 100 %  die 8.25 C  on charger charging  crank -")
+        guard case .measurement(let m) = line.content else {
+            Issue.record("not a measurement")
+            return
+        }
+        #expect(m.voltage == 13.59)
+        #expect(m.rawVoltage == 13.614)
+        #expect(m.chemistry == .agm)
+        #expect(m.stateOfCharge == 100)
+        #expect(m.isRunning == false && m.isCharging)
+        #expect(m.crankMinimum == nil)
+    }
+
     /// The format will change: a line with only the essentials still counts,
     /// and unknown additions do no harm.
     @Test func toleratesAReducedOrExtendedMeasurementLine() {
@@ -190,13 +207,13 @@ struct CrankTraceAssemblerTests {
 struct MonitorConfigCodecTests {
     /// The defaults, byte for byte as the protocol document lays them out.
     private let defaultBytes: [UInt8] = [
-        0x02,             // settings_version
+        0x03,             // settings_version
         0x01,             // battery type: flooded lead-acid
-        0x64, 0x00,       // ripple_threshold_mv 100
+        0x19, 0x00,       // ripple_threshold_mv 25 (RMS)
         0x02, 0x03,       // running on / off readings
         0xE8, 0x03,       // crank_trigger_drop_mv 1000
         0xC8, 0x00,       // crank_min_duration_ms 200
-        0x1E, 0x00,       // parked_adv_interval_s 30
+        0x0A, 0x00,       // parked_adv_interval_s 10
         0x00,             // tx_power_dbm 0
         0x00,             // reserved
         0x10, 0x27,       // gain_correction 10000
@@ -231,9 +248,12 @@ struct MonitorConfigCodecTests {
             try MonitorSettings(decoding: Data(defaultBytes.dropLast()))
         }
         var other = defaultBytes
-        other[0] = 1
-        #expect(throws: MonitorCodecError.unsupportedSettingsVersion(1)) {
-            try MonitorSettings(decoding: Data(other))
+        // Version 2 has the same layout, but its ripple threshold means something else.
+        for version in [1, 2, 4] {
+            other[0] = UInt8(version)
+            #expect(throws: MonitorCodecError.unsupportedSettingsVersion(version)) {
+                try MonitorSettings(decoding: Data(other))
+            }
         }
         // A protocol 1 board (32 bytes) is not read.
         #expect(throws: MonitorCodecError.wrongLength(expected: 40, actual: 32)) {
@@ -245,7 +265,7 @@ struct MonitorConfigCodecTests {
         #expect(MonitorSettings.defaults.isValid)
 
         var settings = MonitorSettings.defaults
-        settings.rippleThreshold = 9
+        settings.rippleThreshold = 4
         settings.txPower = 9
         #expect(Set(settings.issues.map(\.field)) == ["rippleThreshold", "txPower"])
 
@@ -385,7 +405,7 @@ struct MonitorConfigClientTests {
     @Test func invalidSettingsNeverReachTheBoard() async throws {
         let (mock, client) = connected()
         var invalid = MonitorSettings.defaults
-        invalid.parkedAdvInterval = 5
+        invalid.parkedAdvInterval = 11
         await #expect(throws: MonitorError.rejected(.outOfRange)) { try await client.save(invalid) }
         #expect(mock.storedSettings == MonitorSettings.defaults.encoded())
     }

@@ -138,20 +138,22 @@ nonisolated struct MonitorProfile: Equatable, Sendable {
     static let agmDefaults = MonitorProfile(chargeOk: 14_100, overvoltage: 15_000, crankGood: 10_000, crankReplace: 9_600)
 }
 
-/// The 40-byte settings struct, version 2.
+/// The 40-byte settings struct, version 3. Version 2 had the same layout, but
+/// a peak-to-peak ripple threshold.
 nonisolated struct MonitorSettings: Equatable, Sendable {
-    static let version = 2
+    static let version = 3
     static let encodedLength = 40
 
     /// The battery type, `MonitorChemistry.wireValue`; an `Int` so that a
     /// value the app does not know survives a read and is reported, not replaced.
     var chemistry = MonitorChemistry.leadAcid.wireValue
-    var rippleThreshold = 100
+    /// mV RMS.
+    var rippleThreshold = 25
     var runningOnReadings = 2
     var runningOffReadings = 3
     var crankTriggerDrop = 1_000
     var crankMinDuration = 200
-    var parkedAdvInterval = 30
+    var parkedAdvInterval = 10
     var txPower = 0
     var reserved = 0
     /// × 0.0001.
@@ -295,8 +297,8 @@ nonisolated struct MonitorSettingsField: Identifiable, @unchecked Sendable {
     var rangeText: String { "\(text(range.lowerBound)) – \(text(range.upperBound)) \(unit)" }
 
     static let general: [MonitorSettingsField] = [
-        .init(id: "rippleThreshold", label: "Welligkeit ab", unit: "mV", range: 10...2000,
-              hint: "Spitze-Spitze der Lichtmaschinen-Welligkeit, ab der der Motor als laufend gilt.",
+        .init(id: "rippleThreshold", label: "Welligkeit ab", unit: "mV", range: 5...500,
+              hint: "Effektivwert (RMS) der Lichtmaschinen-Welligkeit, ab dem der Motor als laufend gilt.",
               keyPath: \.rippleThreshold),
         .init(id: "runningOnReadings", label: "Messungen bis «läuft»", unit: "Messungen", range: 1...10,
               keyPath: \.runningOnReadings),
@@ -314,7 +316,7 @@ nonisolated struct MonitorSettingsField: Identifiable, @unchecked Sendable {
     ]
 
     static let radio: [MonitorSettingsField] = [
-        .init(id: "parkedAdvInterval", label: "Sendeintervall geparkt", unit: "s", range: 10...600,
+        .init(id: "parkedAdvInterval", label: "Sendeintervall geparkt", unit: "s", range: 2...10,
               keyPath: \.parkedAdvInterval),
         .init(id: "txPower", label: "Sendeleistung", unit: "dBm", range: -20...8,
               keyPath: \.txPower),

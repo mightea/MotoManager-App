@@ -178,7 +178,7 @@ nonisolated enum MonitorLogParser {
         if let match = body.firstMatch(of: #/die\s+(-?\d+(?:\.\d+)?)\s*C\b/#) { result.temperature = Double(match.1) }
         if body.contains(#/\bRUNNING\b/#) {
             result.isRunning = true
-        } else if body.contains(#/\bparked\b/#) {
+        } else if body.contains(#/\b(?:parked|on charger)\b/#) {
             result.isRunning = false
         }
         result.isCharging = body.contains(#/\bcharging\b/#)

@@ -115,7 +115,8 @@ final class MockMonitorTransport: MonitorTransport {
         let flags = (running ? "RUNNING" : "parked") + (charging ? " charging" : "") + (low ? " LOW" : "")
             + (cold ? " COLD" : "") + (overvoltage ? " OVERVOLTAGE" : "")
         emitLine("#\(String(format: "%3d", sequence))  \(Self.volts(millivolts, width: 2)) V "
-            + "(raw \(Self.volts(raw, width: 2)), VREF 1253 mV)  ripple \(String(format: "%3d", running ? 212 : 8)) mV  "
+            + "(raw \(Self.volts(raw, width: 2)), VREF 1253 mV)  ripple rms \(String(format: "%3d", running ? 52 : 13)) mV "
+            + "(p-p \(String(format: "%3d", running ? 212 : 64)))  "
             + "\(batteryName) SoC \(String(format: "%3d", soc)) %  "
             + "die \(temperature) C  \(flags)  crank \(crank)")
     }
