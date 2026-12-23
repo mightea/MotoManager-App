@@ -43,6 +43,13 @@ Source of truth is the repo:
 version; --attach-build selects the newest processed build with that
 marketing version, which is also what gives the listing its icon.
 
+    appstore/creative/<locale>/<PLACEMENT_TYPE>.png
+        PRODUCT_PAGE_HEADER_ASSET (3840x1646) and
+        APP_STORE_SEARCH_RESULTS_ASSET (3840x2560), drawn by
+        scripts/make-creative-assets.py. They go through the App Asset
+        Library: uploaded once, then placed on the version in every
+        placement group (device family) that takes them.
+
 Missing files are simply skipped, so partial metadata directories are fine.
 Screenshot sets are only re-uploaded when the local files differ (MD5) from
 what App Store Connect already has, so the workflow is idempotent.
@@ -617,6 +624,109 @@ def push_screenshots(client, version, screenshots_dir, dry_run):
                                     dry_run)
 
 
+# --- creative assets (header, search results) -----------------------------------
+
+def creative_groups(ref, placement_type):
+    """The placement groups an App Store version offers for this type, and
+    the asset category it takes — Apple asks not to hard-code either."""
+    kind = next((t for t in ref["placementTypes"]
+                 if t["placementTypeId"] == placement_type), None)
+    feature = next((f for f in ref["features"]
+                    if f["featureId"] == "APP_STORE_VERSIONS"), None)
+    if not kind or not feature:
+        sys.exit(f"creative: {placement_type} is not offered for App Store versions")
+    groups = [g for p in feature["placementPolicies"]
+              if p["placementType"] == placement_type
+              for limit in p["groupLimits"] for g in limit["groupIds"]]
+    if not groups:
+        sys.exit(f"creative: no placement group for {placement_type}")
+    return sorted(set(groups)), kind["acceptsAssetCategories"][0]
+
+
+def upload_library_image(client, library_id, path, category, name):
+    data = path.read_bytes()
+    image = client.call("POST", "/v1/appAssetLibraryImages", {
+        "data": {"type": "appAssetLibraryImages",
+                 "attributes": {"fileName": path.name, "fileSize": len(data),
+                                "category": category, "referenceName": name},
+                 "relationships": {"assetLibrary": {
+                     "data": {"type": "appAssetLibraries",
+                              "id": library_id}}}}})["data"]
+    upload_binary(client, image["attributes"]["uploadOperations"], data)
+    client.call("PATCH", f"/v1/appAssetLibraryImages/{image['id']}", {
+        "data": {"type": "appAssetLibraryImages", "id": image["id"],
+                 "attributes": {"uploaded": True}}})
+    deadline = time.time() + 300
+    while time.time() < deadline:
+        image = client.call("GET", f"/v1/appAssetLibraryImages/{image['id']}")["data"]
+        state = state_of(image)
+        if state == "FAILED":
+            sys.exit(f"creative: {path.name} failed processing: "
+                     f"{image['attributes'].get('stateDetails')}")
+        if state not in ("AWAITING_UPLOAD", "UPLOAD_COMPLETE"):
+            return image
+        time.sleep(5)
+    sys.exit(f"creative: {path.name} still processing after 5 min — run again")
+
+
+def push_creative(client, app_id, version, creative_dir, dry_run):
+    ref = client.call("GET", "/v1/appAssetLibraryRefData")["data"][0]["attributes"]
+    library_id = client.call("GET", f"/v1/apps/{app_id}/assetLibrary")["data"]["id"]
+    images = client.paged(f"/v1/appAssetLibraries/{library_id}/images?limit=50")
+    locs = client.call(
+        "GET",
+        f"/v1/appStoreVersions/{version['id']}/appStoreVersionLocalizations")["data"]
+    loc_by_locale = {l["attributes"]["locale"]: l["id"] for l in locs}
+    for locale_dir in sorted(p for p in creative_dir.iterdir() if p.is_dir()):
+        loc_id = loc_by_locale.get(locale_dir.name)
+        if not loc_id:
+            log(f"  {locale_dir.name}: no version localization — push metadata first")
+            continue
+        placements = client.paged(
+            f"/v1/appStoreVersionLocalizations/{loc_id}/placements"
+            "?include=image&limit=50")
+        for path in sorted(locale_dir.glob("*.png")):
+            ptype = path.stem
+            groups, category = creative_groups(ref, ptype)
+            # The library keeps no checksum, so the reference name carries it.
+            digest = hashlib.md5(path.read_bytes()).hexdigest()[:12]
+            name = f"{ptype} {locale_dir.name} {digest}"
+            image = next((i for i in images
+                          if i["attributes"].get("referenceName") == name
+                          and state_of(i) not in ("AWAITING_UPLOAD", "FAILED",
+                                                  "REJECTED", "ARCHIVED")), None)
+            if dry_run:
+                log(f"  [dry-run] {ptype}: "
+                    f"{'already uploaded' if image else 'would upload'}, "
+                    f"groups {groups}")
+                continue
+            if image is None:
+                image = upload_library_image(client, library_id, path, category, name)
+                log(f"  {ptype}: uploaded ({state_of(image)})")
+            for group in groups:
+                old = [p for p in placements
+                       if p["attributes"]["placementType"] == ptype
+                       and p["attributes"]["placementGroup"] == group]
+                shown = [((p.get("relationships", {}).get("image") or {})
+                          .get("data") or {}).get("id") for p in old]
+                if shown == [image["id"]]:
+                    log(f"  {ptype} / {group}: unchanged")
+                    continue
+                for p in old:  # one asset per group, and placements are immutable
+                    client.call("DELETE", f"/v1/appAssetLibraryPlacements/{p['id']}")
+                placed = client.call("POST", "/v1/appAssetLibraryPlacements", {
+                    "data": {"type": "appAssetLibraryPlacements",
+                             "attributes": {"placementType": ptype,
+                                            "placementGroup": group},
+                             "relationships": {
+                                 "image": {"data": {"type": "appAssetLibraryImages",
+                                                    "id": image["id"]}},
+                                 "appStoreVersionLocalization": {
+                                     "data": {"type": "appStoreVersionLocalizations",
+                                              "id": loc_id}}}}})["data"]
+                log(f"  {ptype} / {group}: placed ({state_of(placed)})")
+
+
 # --- main ---------------------------------------------------------------------
 
 def main():
@@ -627,6 +737,7 @@ def main():
     ap.add_argument("--metadata-dir", type=Path, default=Path("appstore/metadata"))
     ap.add_argument("--screenshots-dir", type=Path,
                     default=Path("appstore/screenshots"))
+    ap.add_argument("--creative-dir", type=Path, default=Path("appstore/creative"))
     ap.add_argument("--review-dir", type=Path, default=Path("appstore/review"))
     ap.add_argument("--availability", type=Path,
                     default=Path("appstore/availability.txt"),
@@ -679,6 +790,16 @@ def main():
     if not args.skip_screenshots and args.screenshots_dir.is_dir():
         log("Screenshots:")
         push_screenshots(client, version, args.screenshots_dir, args.dry_run)
+
+    if not args.skip_screenshots and args.creative_dir.is_dir():
+        log("Header and search results:")
+        push_creative(client, app_id, version, args.creative_dir, args.dry_run)
+
+    # Last look at what App Review would get.
+    if not args.dry_run:
+        final = client.call("GET", f"/v1/appStoreVersions/{version['id']}")["data"]
+        log(f"Version {final['attributes']['versionString']}: {state_of(final)}, "
+            f"release {final['attributes'].get('releaseType')}")
 
     log("Done.")
 

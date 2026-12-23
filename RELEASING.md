@@ -85,6 +85,11 @@ The store listing lives in the repo and is pushed by
   files, push to `main`, done. `release_notes.txt` (optional) becomes the
   version's "What's New". The privacy policy URL points at
   [`PRIVACY.md`](PRIVACY.md) in this repo.
+- **Header and search result image** — `appstore/creative/de-DE/*.png`, named
+  after App Store Connect's placement type and shown on iOS 27 and later. Draw
+  them with `scripts/make-creative-assets.py` (`--guides` outlines Apple's safe
+  areas); the search image is cut from the iPhone screenshots, so redraw it
+  after retaking those.
 - **App Review** — `appstore/review/notes.txt` plus `demo_account.txt` /
   `demo_password.txt` (the public demo server's `admin-demo` account) fill
   the version's "App Review Information". Reviewers can't run a server, so
