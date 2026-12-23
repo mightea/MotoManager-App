@@ -433,7 +433,7 @@ struct WorkshopView: View {
             sectionHeader("Batterie")
         }
         .task(id: viewModel.motorcycle.id) {
-            let id = viewModel.motorcycle.id, days = BatteryHistoryModel.defaultDays
+            let id = viewModel.motorcycle.id, days = BatteryHistoryScale.defaultDays
             serverBattery = NetworkManager.shared.cachedBattery(motorcycleId: id, days: days)?.latest?.snapshot
             if let battery = try? await NetworkManager.shared.fetchBattery(motorcycleId: id, days: days) {
                 serverBattery = battery.latest?.snapshot

@@ -297,8 +297,9 @@ struct MonitorDashboard: View {
         Section("Live") {
             BatteryValues(voltage: measurement.voltage,
                           stamp: connection.digest.latestAt.map { MonitorFormat.time($0) } ?? "",
-                          flags: BatteryFlags(measurement), stateOfCharge: measurement.stateOfCharge,
-                          temperature: measurement.temperature, crankMinimum: measurement.crankMinimum)
+                          chips: BatteryChip.chips(measurement), stateOfCharge: measurement.stateOfCharge,
+                          temperature: measurement.temperature, crankMinimum: measurement.crankMinimum,
+                          chemistry: measurement.chemistry ?? history.chemistry)
             if let chemistry = measurement.chemistry {
                 LabeledContent("Batterieart", value: chemistry.label)
             }
@@ -494,28 +495,51 @@ struct MonitorSettingsView: View {
     }
 }
 
-/// The state a board reports, from its log or from the server.
-struct BatteryFlags {
-    var isRunning: Bool?
-    var isCharging: Bool
-    var isLow: Bool
-    var isCold: Bool
-    var isOvervoltage: Bool
+/// Running / charging / warnings as small capsules, in the words and colours
+/// of the Technik row (`BatteryStatus`).
+struct BatteryChip: Equatable {
+    let label: String
+    let tone: BatteryStatus.Tone
 
-    init(_ measurement: MonitorMeasurement) {
-        isRunning = measurement.isRunning
-        isCharging = measurement.isCharging
-        isLow = measurement.isLow
-        isCold = measurement.isCold
-        isOvervoltage = measurement.isOvervoltage
+    static func chips(_ snapshot: BatterySnapshot, now: Date = Date()) -> [BatteryChip] {
+        // An old reading says nothing about the bike now.
+        if now.timeIntervalSince(snapshot.recordedAt) > BatteryStatus.staleAfter {
+            return [BatteryChip(label: "Kein Signal", tone: .neutral)]
+        }
+        var result: [BatteryChip] = []
+        let state = BatteryState(isRunning: snapshot.isRunning, isCharging: snapshot.isCharging)
+        if state != .parked || snapshot.isRunning != nil {
+            result.append(BatteryChip(label: state.label, tone: state == .parked ? .neutral : .good))
+        }
+        if snapshot.isRunning == true {
+            if snapshot.isCharging == true {
+                result.append(BatteryChip(label: "Lädt", tone: .good))
+            } else if snapshot.isCharging == false {
+                result.append(BatteryChip(label: "Lädt nicht", tone: .warning))
+            }
+        }
+        if snapshot.isOvervoltage == true { result.append(BatteryChip(label: "Überspannung", tone: .bad)) }
+        if snapshot.isLow == true { result.append(BatteryChip(label: "Batterie schwach", tone: .bad)) }
+        if snapshot.isCold == true { result.append(BatteryChip(label: "Kalt und entladen", tone: .warning)) }
+        // The remaining hint of the row, when it is what the row says.
+        let status = BatteryStatus(snapshot, now: now)
+        if status.tone == .warning, !result.contains(where: { $0.label == status.label }) {
+            result.append(BatteryChip(label: status.label, tone: status.tone))
+        }
+        return result
     }
 
-    init(_ snapshot: BatterySnapshot) {
-        isRunning = snapshot.isRunning
-        isCharging = snapshot.isCharging == true
-        isLow = snapshot.isLow == true
-        isCold = snapshot.isCold == true
-        isOvervoltage = snapshot.isOvervoltage == true
+    /// What a connected board says right now.
+    static func chips(_ measurement: MonitorMeasurement) -> [BatteryChip] {
+        let now = Date()
+        var snapshot = BatterySnapshot(recordedAt: now, voltage: measurement.voltage)
+        snapshot.stateOfCharge = measurement.stateOfCharge
+        snapshot.isRunning = measurement.isRunning
+        snapshot.isCharging = measurement.isCharging
+        snapshot.isLow = measurement.isLow
+        snapshot.isCold = measurement.isCold
+        snapshot.isOvervoltage = measurement.isOvervoltage
+        return chips(snapshot, now: now)
     }
 }
 
@@ -524,10 +548,12 @@ struct BatteryValues: View {
     let voltage: Double
     /// When it was measured.
     let stamp: String
-    let flags: BatteryFlags
+    let chips: [BatteryChip]
     let stateOfCharge: Int?
     let temperature: Double?
     let crankMinimum: Double?
+    /// `nil` when unknown: rated like lead-acid.
+    let chemistry: MonitorChemistry?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.s) {
@@ -535,12 +561,14 @@ struct BatteryValues: View {
                 Text(MonitorFormat.volts(voltage))
                     .font(.system(.largeTitle, design: .rounded, weight: .semibold))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
                     .contentTransition(.numericText())
                     .accessibilityIdentifier("monitor.voltage")
                 Spacer()
                 Text(stamp).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
             }
-            StatusChips(measurement: flags)
+            if !chips.isEmpty { StatusChips(chips: chips) }
         }
         .padding(.vertical, 4)
         if let stateOfCharge {
@@ -551,50 +579,48 @@ struct BatteryValues: View {
                            value: temperature.formatted(.number.precision(.fractionLength(1))
                                .locale(Formatters.displayLocale)) + " °C")
         }
-        LabeledContent("Tiefste Startspannung", value: crankMinimum.map { MonitorFormat.volts($0) } ?? "–")
+        LabeledContent("Tiefste Startspannung") {
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(crankMinimum.map { MonitorFormat.volts($0) } ?? "–")
+                if let rating = CrankRating(voltage: crankMinimum, chemistry: chemistry) {
+                    Text(rating.label).font(.footnote.weight(.semibold)).foregroundStyle(rating.tone.color)
+                }
+            }
+        }
     }
 }
 
-/// Running / charging / warnings as small capsules.
 private struct StatusChips: View {
-    let measurement: BatteryFlags
-
-    private var chips: [(String, Color)] {
-        var result: [(String, Color)] = []
-        if let running = measurement.isRunning {
-            result.append(running ? ("Motor läuft", .green) : ("Geparkt", .secondary))
-        }
-        if measurement.isCharging { result.append(("Lädt", .green)) }
-        if measurement.isRunning == true && !measurement.isCharging { result.append(("Lädt nicht", .orange)) }
-        if measurement.isLow { result.append(("Batterie tief", .orange)) }
-        if measurement.isCold { result.append(("Kalt", Theme.Colors.primary)) }
-        if measurement.isOvervoltage { result.append(("Überspannung", Theme.Colors.accent)) }
-        return result
-    }
+    let chips: [BatteryChip]
 
     var body: some View {
-        HStack(spacing: 6) {
-            ForEach(chips, id: \.0) { chip in
-                Text(chip.0)
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .foregroundStyle(chip.1)
-                    .background(chip.1.opacity(0.14), in: Capsule())
-            }
+        // Below each other where they do not fit: large text, several warnings.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) { capsules }
+            VStack(alignment: .leading, spacing: 6) { capsules }
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("monitor.status")
+    }
+
+    private var capsules: some View {
+        ForEach(chips, id: \.label) { chip in
+            Text(chip.label)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .foregroundStyle(chip.tone.color)
+                .background(chip.tone.color.opacity(0.14), in: Capsule())
+        }
     }
 }
 
 struct VoltageChart: View {
     let points: [MonitorLogDigest.VoltagePoint]
 
-    private var domain: ClosedRange<Double> {
+    private var ticks: [Double] {
         let values = points.map(\.voltage)
-        let low = (values.min() ?? 11) - 0.2, high = (values.max() ?? 15) + 0.2
-        return low...max(high, low + 0.5)
+        return BatteryHistoryScale.voltageTicks(min: values.min() ?? 12, max: values.max() ?? 13)
     }
 
     var body: some View {
@@ -603,7 +629,7 @@ struct VoltageChart: View {
                 .interpolationMethod(.monotone)
                 .foregroundStyle(Theme.Colors.primary)
         }
-        .chartYScale(domain: domain)
+        .voltageAxis(ticks)
         .accessibilityLabel("Verlauf der Batteriespannung")
     }
 }
@@ -618,7 +644,7 @@ struct CrankTraceRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(MonitorFormat.time(trace.receivedAt))
                 if let rating = trace.summary?.rating {
-                    Text(rating).font(.footnote).foregroundStyle(.secondary)
+                    Text(CrankRating.label(boardText: rating)).font(.footnote).foregroundStyle(.secondary)
                 } else if trace.summary == nil {
                     Text("unvollständig").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -666,7 +692,7 @@ struct CrankTraceView: View {
                     if let below = summary.belowVoltage, let duration = summary.belowMilliseconds {
                         LabeledContent("Unter \(MonitorFormat.volts(below, digits: 2))", value: "\(duration) ms")
                     }
-                    if let rating = summary.rating { LabeledContent("Bewertung", value: rating) }
+                    if let rating = summary.rating { LabeledContent("Bewertung", value: CrankRating.label(boardText: rating)) }
                 } else {
                     Text("Die Zusammenfassung fehlt (Verbindung unterbrochen oder unbekanntes Format).")
                         .foregroundStyle(.secondary)

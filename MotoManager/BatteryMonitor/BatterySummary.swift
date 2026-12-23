@@ -71,7 +71,18 @@ nonisolated struct ServerBatteryReading: Codable, Sendable {
 /// One line about the battery, worst finding first: the same wording and
 /// rules as the webapp's battery line.
 nonisolated struct BatteryStatus: Equatable, Sendable {
-    enum Tone: Sendable { case good, warning, bad, neutral }
+    enum Tone: Sendable {
+        case good, warning, bad, neutral
+
+        var color: Color {
+            switch self {
+            case .good: .green
+            case .warning: .orange
+            case .bad: .red
+            case .neutral: .secondary
+            }
+        }
+    }
 
     var label: String
     var tone: Tone
@@ -110,12 +121,15 @@ nonisolated struct BatteryStatus: Equatable, Sendable {
         }
     }
 
-    var color: Color {
-        switch tone {
-        case .good: .green
-        case .warning: .orange
-        case .bad: .red
-        case .neutral: .secondary
+    var color: Color { tone.color }
+}
+
+extension CrankRating {
+    var tone: BatteryStatus.Tone {
+        switch self {
+        case .good: .good
+        case .weak: .warning
+        case .replace: .bad
         }
     }
 }

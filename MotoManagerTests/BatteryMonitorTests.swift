@@ -802,6 +802,28 @@ struct BatteryStatusTests {
             == BatteryStatus(label: "Kein Signal", tone: .neutral))
     }
 
+    @Test func theDetailScreenUsesTheWordsOfTheRow() {
+        func labels(_ snapshot: BatterySnapshot) -> [String] { BatteryChip.chips(snapshot, now: now).map(\.label) }
+        #expect(labels(snapshot()) == ["Geparkt"])
+        #expect(labels(snapshot { $0.isCharging = true }) == ["Am Ladegerät"])
+        #expect(labels(snapshot { $0.isRunning = true; $0.isCharging = true }) == ["Motor läuft", "Lädt"])
+        #expect(labels(snapshot { $0.isRunning = true }) == ["Motor läuft", "Lädt nicht"])
+        #expect(labels(snapshot { $0.stateOfCharge = 60 }) == ["Geparkt", "Ladegerät anschliessen"])
+        #expect(labels(snapshot(ago: 7200) { $0.isLow = true }) == ["Kein Signal"])
+        #expect(BatteryChip.chips(snapshot { $0.isLow = true }, now: now).last
+            == BatteryChip(label: "Batterie schwach", tone: .bad))
+    }
+
+    @Test func ratesTheStartVoltage() {
+        #expect(CrankRating(voltage: 10, chemistry: .agm) == .good)
+        #expect(CrankRating(voltage: 9.7, chemistry: nil) == .weak)
+        #expect(CrankRating(voltage: 9.5, chemistry: .leadAcid) == .replace)
+        #expect(CrankRating(voltage: 9.5, chemistry: .lifepo4) == nil)
+        #expect(CrankRating(voltage: nil, chemistry: .agm) == nil)
+        #expect(CrankRating.label(boardText: "replace battery") == "Batterie ersetzen")
+        #expect(CrankRating.label(boardText: "too cold") == "too cold")
+    }
+
     @Test func readsTheServersLatestReading() throws {
         let json = #"{"monitor":{"id":1},"latest":{"id":9,"recordedAt":"2026-12-21T21:05:38Z","voltage":13.628,"#
             + #""stateOfCharge":100,"temperature":8.75,"isRunning":false,"isCharging":true,"isLow":null,"source":"homeAssistant"},"readings":[]}"#
@@ -816,12 +838,63 @@ struct BatteryStatusTests {
     }
 }
 
+// MARK: - History scale
+
+struct BatteryHistoryScaleTests {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Zurich")!
+        return calendar
+    }
+    private func ago(_ days: Double) -> Date { now.addingTimeInterval(-days * 86_400) }
+    private func date(_ iso: String) throws -> Date { try Date(iso, strategy: .iso8601) }
+
+    @Test func offersOnlyRangesThatShowMore() {
+        #expect(BatteryHistoryScale.available(first: nil, now: now).isEmpty)
+        #expect(BatteryHistoryScale.available(first: ago(0.2), now: now).map(\.days) == [1])
+        #expect(BatteryHistoryScale.available(first: ago(2), now: now).map(\.days) == [1, 7])
+        #expect(BatteryHistoryScale.available(first: ago(500), now: now).map(\.days) == [1, 7, 30, 90, 365])
+        #expect(BatteryHistoryScale.initialDays(first: ago(2), last: now, now: now) == 7)
+        #expect(BatteryHistoryScale.initialDays(first: ago(200), last: now, now: now) == 30)
+        #expect(BatteryHistoryScale.initialDays(first: ago(200), last: ago(60), now: now) == 365)
+        #expect(BatteryHistoryScale.initialDays(first: nil, last: nil, now: now) == 30)
+    }
+
+    @Test func labelsRoundTimes() throws {
+        let twoDays = BatteryHistoryScale.timeTicks(from: try date("2026-12-21T10:30:00Z"),
+                                                    to: try date("2026-12-23T10:30:00Z"), calendar: calendar)
+        #expect(twoDays.map { BatteryHistoryScale.tickLabel($0, calendar: calendar) }
+            == ["12:00", "22.12.", "12:00", "23.12."])
+        // Across the end of summer time.
+        let autumn = BatteryHistoryScale.timeTicks(from: try date("2026-10-24T22:00:00Z"),
+                                                   to: try date("2026-10-25T22:59:00Z"), calendar: calendar)
+        #expect(autumn.map { BatteryHistoryScale.tickLabel($0, calendar: calendar) }
+            == ["25.10.", "06:00", "12:00", "18:00"])
+        #expect(BatteryHistoryScale.timeTicks(from: now, to: now).isEmpty)
+        #expect(BatteryHistoryScale.timeTicks(from: ago(365), to: now, calendar: calendar).count <= 6)
+    }
+
+    @Test func enclosesTheVoltages() {
+        #expect(BatteryHistoryScale.voltageTicks(min: 12.42, max: 14.2) == [12, 12.5, 13, 13.5, 14, 14.5])
+        let flat = BatteryHistoryScale.voltageTicks(min: 12.6, max: 12.6)
+        #expect(flat.first! <= 12.35 && flat.last! >= 12.85)
+    }
+
+    @Test func findsStretchesOfChargingAndRunning() {
+        let states: [BatteryState] = [.parked, .running, .running, .parked, .onCharger]
+        let points = states.enumerated().map { (date: now.addingTimeInterval(Double($0.offset) * 60), state: $0.element) }
+        #expect(BatteryStateSpan.spans(points) == [
+            BatteryStateSpan(state: .running, from: points[1].date, to: points[3].date),
+            BatteryStateSpan(state: .onCharger, from: points[4].date, to: points[4].date)
+        ])
+    }
+}
+
 // MARK: - Live and history
 
 @MainActor
 struct BatteryLiveAndHistoryTests {
-    private struct Unreachable: Error {}
-
     private func battery(_ voltage: Double, at time: String = "2026-12-21T21:05:38Z") throws -> ServerBattery {
         let json = #"{"monitor":{"id":1},"latest":{"id":9,"recordedAt":"\#(time)","voltage":\#(voltage),"#
             + #""stateOfCharge":90,"temperature":8.5,"crankMinimum":9.9},"days":30,"readings":["#
@@ -829,6 +902,38 @@ struct BatteryLiveAndHistoryTests {
             + #"{"recordedAt":"\#(time)","voltage":\#(voltage),"voltageMin":12.4,"voltageMax":14.1}],"#
             + #""events":[{"id":3,"monitorId":1,"kind":"crank","occurredAt":"2026-12-20T21:00:00Z","voltage":9.9}]}"#
         return try JSONDecoder().decode(ServerBattery.self, from: Data(json.utf8))
+    }
+
+    private func date(_ iso: String) -> Date { (try? Date(iso, strategy: .iso8601)) ?? .distantPast }
+
+    @Test func opensWithARangeThatFitsTheHistory() async throws {
+        let answer = try battery(12.8)
+        var requested: [Int] = []
+        let model = BatteryHistoryModel(motorcycleId: 1, fetch: { _, days in
+            requested.append(days)
+            return answer
+        }, cached: { _, _ in nil }, flushRelay: {}, now: { date("2026-12-21T22:00:00Z") })
+        #expect(model.isLoading)
+        await model.load()
+        #expect(model.days == 7)
+        #expect(model.ranges.map(\.days) == [1, 7])
+        #expect(requested == [365, 7])
+        #expect(!model.isLoading)
+
+        // A chosen range stays, and the overview is not asked for again.
+        model.choose(days: 1)
+        await model.load()
+        #expect(model.days == 1)
+        #expect(requested == [365, 7, 1])
+    }
+
+    @Test func namesOtherFailuresThanAMissingConnection() async {
+        let model = BatteryHistoryModel(motorcycleId: 1, fetch: { _, _ in throw APIError.http(status: 500, message: nil) },
+                                        cached: { _, _ in nil }, flushRelay: {})
+        await model.load()
+        #expect(model.failure == "Der Verlauf konnte nicht geladen werden: Serverfehler (500).")
+        #expect(!model.hasLoaded)
+        #expect(!model.isLoading)
     }
 
     @Test func onlyTheStandingConnectionIsLive() {
@@ -871,18 +976,18 @@ struct BatteryLiveAndHistoryTests {
         #expect(model.latest?.crankMinimum == 9.9)
         #expect(model.points.map(\.low) == [12.5, 12.4])
         #expect(model.events.map(\.label) == ["Motorstart"])
-        #expect(!model.isOffline)
+        #expect(model.failure == nil)
     }
 
     @Test func fallsBackToWhatWasLoadedBeforeWithoutMixingRanges() async throws {
         let stored = try battery(12.5)
-        let model = BatteryHistoryModel(motorcycleId: 1, fetch: { _, _ in throw Unreachable() },
+        let model = BatteryHistoryModel(motorcycleId: 1, fetch: { _, _ in throw APIError.offline },
                                         cached: { _, days in days == 30 ? stored : nil }, flushRelay: {})
         await model.load()
-        #expect(model.isOffline)
+        #expect(model.failure == "Der Server ist nicht erreichbar.")
         #expect(model.points.count == 2)
 
-        model.days = 7
+        model.choose(days: 7)
         await model.load()
         #expect(model.points.isEmpty)
         #expect(model.latest?.voltage == 12.5)
@@ -891,11 +996,11 @@ struct BatteryLiveAndHistoryTests {
     @Test func anOldCacheDoesNotReplaceNewerValues() async throws {
         let fresh = try battery(12.9), old = try battery(11.9, at: "2026-11-01T08:00:00Z")
         let model = BatteryHistoryModel(motorcycleId: 1, fetch: { _, days in
-            if days == 30 { return fresh }
-            throw Unreachable()
-        }, cached: { _, days in days == 90 ? old : nil }, flushRelay: {})
+            if days == 30 || days == 365 { return fresh }
+            throw APIError.offline
+        }, cached: { _, days in days == 90 ? old : nil }, flushRelay: {}, now: { date("2027-01-10T00:00:00Z") })
         await model.load()
-        model.days = 90
+        model.choose(days: 90)
         await model.load()
         #expect(model.latest?.voltage == 12.9)
     }
