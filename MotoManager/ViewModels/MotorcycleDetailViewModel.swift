@@ -57,8 +57,10 @@ class MotorcycleDetailViewModel: ObservableObject {
     /// Non-blocking flag: a refresh failed but cached data is still on screen.
     @Published var refreshFailed = false
 
+    /// There is something to show, or it is known that there is nothing yet:
+    /// a bike without records stays usable offline.
     var hasDisplayData: Bool {
-        !fuelRecords.isEmpty || !serviceRecords.isEmpty || !issues.isEmpty
+        SyncCursor.hasPulled(motorcycleId: motorcycle.id) || !fuelRecords.isEmpty || !serviceRecords.isEmpty || !issues.isEmpty
             || !torque.isEmpty || !details.isEmpty || !documents.isEmpty
             || !commonDocuments.isEmpty || tirePressure != nil
     }

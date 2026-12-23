@@ -40,6 +40,22 @@ final class WorkspaceScrollProgress: ObservableObject {
     }
 }
 
+/// Which windows are too short for the full header.
+enum WorkspaceHeaderLayout {
+    /// The tab bar with the status accessory above it, at most. A larger
+    /// bottom inset is the keyboard, which does take the room away.
+    private static let barsHeight: CGFloat = 150
+
+    /// Short windows start with the one-row header: landscape phones, and
+    /// small portrait phones (SE, mini, Display Zoom). `size` is the room
+    /// between the bars; the part of the bottom inset taken by them counts
+    /// too, so the "Offline" accessory does not shrink the header.
+    static func isCondensed(size: CGSize, bottomInset: CGFloat, isCompact: Bool) -> Bool {
+        if size.width > size.height && size.height < 750 { return true }
+        return isCompact && size.height + min(bottomInset, barsHeight) < 783
+    }
+}
+
 struct WorkspaceHeaderContext {
     let metrics: WorkspaceHeaderMetrics
     let scroll: WorkspaceScrollProgress

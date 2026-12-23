@@ -572,6 +572,7 @@ final class SyncEngine: ObservableObject {
             try await pullTorque(motorcycleId: id)
             try await pullIssues(motorcycleId: id)
             try await pullDetails(motorcycleId: id)
+            SyncCursor.markPulled(motorcycleId: id)
         }
     }
 
@@ -909,6 +910,15 @@ enum SyncCursor {
         guard let newest = updatedAts.max() else { return }
         if let current = get(key), current >= newest { return }
         UserDefaults.standard.set(newest, forKey: key)
+    }
+    /// Everything of this motorcycle was pulled at least once. A bike without
+    /// records leaves no cursor behind, so "nothing here" and "never loaded"
+    /// would look the same offline.
+    static func markPulled(motorcycleId: Int) {
+        UserDefaults.standard.set("1", forKey: key("pulled", motorcycleId))
+    }
+    static func hasPulled(motorcycleId: Int) -> Bool {
+        get(key("pulled", motorcycleId)) != nil
     }
     /// Drop every sync cursor (all resources, all scopes). Called on logout so
     /// the next account starts from a full pull instead of inheriting cursors

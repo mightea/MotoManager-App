@@ -207,6 +207,22 @@ struct SyncMappingTests {
 
 struct SyncCursorTests {
 
+    @Test func remembersThatABikeWasPulledUntilItsCursorsAreCleared() {
+        let id = Int.random(in: 900_000_000..<999_999_999)
+        #expect(!SyncCursor.hasPulled(motorcycleId: id))
+        SyncCursor.markPulled(motorcycleId: id)
+        #expect(SyncCursor.hasPulled(motorcycleId: id))
+        SyncCursor.clear(motorcycleId: id)
+        #expect(!SyncCursor.hasPulled(motorcycleId: id))
+    }
+
+    @Test func comparesConsumptionWithTheBikesAverage() {
+        #expect(FuelStats.consumptionLevel(6.2, average: 6.5) == .normal)
+        #expect(FuelStats.consumptionLevel(5, average: 4.5) == .high)
+        #expect(FuelStats.consumptionLevel(6.5, average: 7.5) == .low)
+        #expect(FuelStats.consumptionLevel(8, average: 0) == nil)
+    }
+
     @Test func advanceKeepsTheLexicalMax() {
         let key = "test.cursor.\(UUID().uuidString)"
         SyncCursor.advance(key, with: ["2026-06-16T10:00:00.000Z", "2026-06-16T12:00:00.000Z"])

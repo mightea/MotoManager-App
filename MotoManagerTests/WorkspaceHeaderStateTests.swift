@@ -36,4 +36,17 @@ struct WorkspaceHeaderStateTests {
         scroll.update(offset: -10, gain: metrics.gain)
         #expect(scroll.progress == 0)
     }
+
+    @Test func theOfflineBarDoesNotShrinkTheHeader() {
+        func condensed(_ height: CGFloat, _ bottom: CGFloat) -> Bool {
+            WorkspaceHeaderLayout.isCondensed(size: CGSize(width: 402, height: height), bottomInset: bottom, isCompact: true)
+        }
+        // iPhone 17 Pro with the tab bar, then with the accessory above it.
+        #expect(!condensed(729, 83))
+        #expect(!condensed(673, 139))
+        // The keyboard and small phones still do.
+        #expect(condensed(476, 336))
+        #expect(condensed(564, 83))
+        #expect(WorkspaceHeaderLayout.isCondensed(size: CGSize(width: 874, height: 340), bottomInset: 21, isCompact: true))
+    }
 }

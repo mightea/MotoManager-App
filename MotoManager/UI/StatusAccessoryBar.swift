@@ -61,7 +61,7 @@ struct StatusAccessoryBar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Hinweis schließen")
+            .accessibilityLabel("Hinweis schliessen")
         }
         .padding(.horizontal, 12)
         // Passive information, not an action item: dismiss on its own after a

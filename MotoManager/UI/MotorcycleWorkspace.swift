@@ -45,11 +45,8 @@ struct MotorcycleWorkspace<Actions: View, Content: View>: View {
     private var workspace: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            // Short windows start with the one-row header: landscape phones,
-            // and portrait phones below ~700 pt of content height (SE, large
-            // Dynamic Type, Display Zoom). Height-based, not device-based.
-            let condensed = (size.width > size.height && size.height < 750)
-                || (sizeClass == .compact && size.height < 700)
+            let condensed = WorkspaceHeaderLayout.isCondensed(
+                size: size, bottomInset: geometry.safeAreaInsets.bottom, isCompact: sizeClass == .compact)
             // Narrow or condensed headers keep two buttons (+ and the
             // switcher); settings move into the switcher's menu so the
             // name and km reading never truncate.
