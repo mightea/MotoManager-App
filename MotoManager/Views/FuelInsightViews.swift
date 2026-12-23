@@ -147,7 +147,7 @@ struct FuelSummaryCard: View {
                 HStack(alignment: .top, spacing: Theme.Spacing.m) {
                     figure("Kosten \(String(year))",
                            Formatters.currency(insights.cost(inYear: year), code: currency, fractionDigits: 0))
-                    figure("Liter", String(format: "%.0f", liters), hint: "letzte 12 Monate")
+                    figure("Liter · 12 Mon.", String(format: "%.0f", liters), spoken: "Liter, letzte 12 Monate")
                 }
             }
             if series.count >= 3 {
@@ -161,17 +161,17 @@ struct FuelSummaryCard: View {
         .accessibilityIdentifier("fuel.summary")
     }
 
-    private func figure(_ title: String, _ value: String, hint: String? = nil) -> some View {
+    private func figure(_ title: String, _ value: String, spoken: String? = nil) -> some View {
         VStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, spacing: 1) {
             Text(title)
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
+                .accessibilityLabel(spoken ?? title)
             Text(value)
                 .font(.subheadline.weight(.bold))
                 .monospacedDigit()
         }
         .accessibilityElement(children: .combine)
-        .accessibilityHint(hint ?? "")
     }
 }
 

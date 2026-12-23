@@ -39,6 +39,17 @@ enum FuelStats {
         return nil
     }
 
+    enum ConsumptionLevel { case low, normal, high }
+
+    /// How a consumption compares with the bike's own average (L/100 km).
+    /// Nil without an average.
+    static func consumptionLevel(_ value: Double, average: Double) -> ConsumptionLevel? {
+        guard average > 0 else { return nil }
+        if value > average + 0.4 { return .high }
+        if value < average - 0.4 { return .low }
+        return .normal
+    }
+
     /// The fuel records out of a mixed maintenance list (case-insensitive `type`).
     static func fuelRecords<T: FuelStatRecord>(_ records: [T]) -> [T] {
         records.filter { $0.recordType.lowercased() == "fuel" }

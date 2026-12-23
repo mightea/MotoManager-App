@@ -385,8 +385,12 @@ struct AddFuelView: View {
     }
 
     private func consumptionChip(_ value: Double) -> some View {
-        let isHigh = value > 6
-        let color: Color = isHigh ? .orange : .green
+        // Compared with this bike's average, like the colours in the list.
+        let color: Color = switch FuelStats.consumptionLevel(value, average: averageConsumption ?? 0) {
+        case .high: .orange
+        case .low: .green
+        case .normal, nil: .secondary
+        }
         return HStack(spacing: 5) {
             Image(systemName: "chart.line.uptrend.xyaxis")
                 .scaledFont(10, weight: .heavy)

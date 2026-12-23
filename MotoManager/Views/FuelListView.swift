@@ -449,12 +449,12 @@ struct FuelRow: View {
     }
 
     private func consumptionStyle(_ value: Double) -> AnyShapeStyle {
-        if averageConsumption <= 0 {
-            return AnyShapeStyle(.secondary)
+        switch FuelStats.consumptionLevel(value, average: averageConsumption) {
+        case nil: AnyShapeStyle(.secondary)
+        case .high: AnyShapeStyle(Color.orange)
+        case .low: AnyShapeStyle(Color.green)
+        case .normal: AnyShapeStyle(.primary)
         }
-        if value > averageConsumption + 0.4 { return AnyShapeStyle(Color.orange) }
-        if value < averageConsumption - 0.4 { return AnyShapeStyle(Color.green) }
-        return AnyShapeStyle(.primary)
     }
 }
 
