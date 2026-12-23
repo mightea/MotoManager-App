@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.25.0](https://github.com/mightea/MotoManager-App/compare/v0.24.0...v0.25.0) (2026-12-23)
+
+
+### Features
+
+* show the battery monitor only when it is turned on in the settings ([8c046e7](https://github.com/mightea/MotoManager-App/commit/8c046e7b7b697d2a493bbed10894873aabd3a297))
+
+
+### Bug Fixes
+
+* say what Bluetooth is used for and retake the screenshots ([865ea69](https://github.com/mightea/MotoManager-App/commit/865ea6926280d9a9bb2b7454e7b912cd79f330bd))
+
 ## [0.24.0](https://github.com/mightea/MotoManager-App/compare/v0.23.0...v0.24.0) (2026-12-23)
 
 
