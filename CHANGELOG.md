@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.26.0](https://github.com/mightea/MotoManager-App/compare/v0.25.0...v0.26.0) (2026-12-23)
+
+
+### Features
+
+* new monitor firmware screen with changelog and update notice ([a27afb7](https://github.com/mightea/MotoManager-App/commit/a27afb7fbb30d8e83b902d57fec982a37171f2d9))
+
+
+### Bug Fixes
+
+* edit the settings of monitors with firmware 0.2.4 and later ([6b4b225](https://github.com/mightea/MotoManager-App/commit/6b4b225e983c090e475f6dbd62523c99d18d0bd5))
+
 ## [0.25.0](https://github.com/mightea/MotoManager-App/compare/v0.24.0...v0.25.0) (2026-12-23)
 
 
