@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.24.0](https://github.com/mightea/MotoManager-App/compare/v0.23.0...v0.24.0) (2026-12-23)
+
+
+### Features
+
+* battery graph that fits the available data ([2cac78c](https://github.com/mightea/MotoManager-App/commit/2cac78cecb32ab9c506b7046c81fe41989dc4c0e))
+* show battery history until the monitor is connected ([8e1195c](https://github.com/mightea/MotoManager-App/commit/8e1195cc580142c685f4128b00634f44903a4d53))
+
+
+### Bug Fixes
+
+* compare consumption with the bike's own average in the fuel form ([e216dd7](https://github.com/mightea/MotoManager-App/commit/e216dd7a8d1adbb231dd07e27fa27855300c7d09))
+* keep bikes without records usable offline ([b1bb035](https://github.com/mightea/MotoManager-App/commit/b1bb035e83dd3cc808998637e7617dd1c168b5dc))
+
 ## [0.23.0](https://github.com/mightea/MotoManager-App/compare/v0.22.0...v0.23.0) (2026-12-21)
 
 
