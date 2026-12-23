@@ -1,1 +1,9 @@
-Erste Version von MotoManager: Tankbuch mit Verbrauchsanalyse, Wartungshistorie mit Service-Intervallen und Mängeln, technische Daten mit Drehmomentwerten und Dokumenten, Ersatzteillager mit Einkaufsliste und Kostenstatistik. Verbindet sich mit deinem eigenen MotoManager-Server.
+NEU
+• Tacho ersetzt oder übergelaufen? Erfasse den Wechsel beim Motorrad. Du gibst weiterhin ein, was der Tacho zeigt, und MotoManager rechnet mit der gesamten Laufleistung.
+• Der Wechsel erscheint in der Wartungshistorie, und die Tankung zeigt beide Kilometerstände.
+
+VERBESSERT
+• Beim Tanken wird der Verbrauch mit dem eigenen Schnitt des Motorrads verglichen statt mit einem festen Wert.
+• Motorräder ohne Einträge lassen sich auch offline öffnen: Der erste Tankstopp klappt jetzt auch ohne Empfang.
+• Ein neu gespeicherter Kilometerstand erscheint sofort oben beim Motorrad.
+• Die Kopfzeile bleibt gross, wenn der Offline-Hinweis erscheint.

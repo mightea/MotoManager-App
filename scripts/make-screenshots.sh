@@ -37,6 +37,9 @@
 # a bigger UI change still REVIEW THE PNGs before committing. Upload happens
 # separately — commit the PNGs and let .github/workflows/appstore.yml push.
 #
+# Usage: make-screenshots.sh [--skip-build] [DISPLAY_TYPE ...]
+# Without display types all four sets are shot.
+#
 # Prereqs: both simulators present in Xcode (no idb needed). If xcodebuild
 # only offers "My Mac" as destination, run `xcodebuild -runFirstLaunch`.
 
@@ -59,7 +62,10 @@ SIZES[APP_IPHONE_DUO]="1398x2034 2007x2853"
 SIZES[APP_IPAD_PRO_3GEN_129]="2064x2752 2048x2732"
 
 # --- 1. Build ----------------------------------------------------------------
-if [[ "${1:-}" != "--skip-build" ]]; then
+SKIP_BUILD=0
+if [[ "${1:-}" == "--skip-build" ]]; then SKIP_BUILD=1; shift; fi
+ONLY=("$@")
+if [[ $SKIP_BUILD -eq 0 ]]; then
   echo "==> Building app + UI tests for the simulator"
   env -u LD -u LD_FOR_TARGET xcodebuild build-for-testing -quiet \
     -project "$APP_DIR/MotoManager.xcodeproj" -scheme MotoManager-UI \
@@ -85,6 +91,7 @@ px() { sips -g pixelWidth -g pixelHeight "$1" | awk '/pixelWidth/{w=$2} /pixelHe
 
 shoot() {  # shoot <device name> <display type>
   local name="$1" display_type="$2" udid
+  if (( ${#ONLY} )) && [[ ${ONLY[(Ie)$display_type]} -eq 0 ]]; then return 0; fi
   udid=$(find_udid "$name")
   [[ -n "$udid" ]] || { echo "Simulator '$name' not found"; exit 1; }
   echo "==> $name ($udid) → $display_type"

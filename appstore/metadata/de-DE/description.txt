@@ -5,6 +5,7 @@ MotoManager verbindet sich mit dem MotoManager-Server, den du selbst betreibst. 
 TANKEN
 • Tankstopps in Sekunden erfassen: Kilometerstand, Liter, Preis
 • Kilometerstand per Kamera vom Kombiinstrument ablesen
+• Ersetzte oder übergelaufene Tachos berücksichtigen: Die gesamte Laufleistung stimmt weiterhin
 • Verbrauch und Kosten werden automatisch berechnet, mit Verlauf und Vergleich zum eigenen Schnitt
 • Tankstelle per Standort erkennen oder automatisch anlegen
 
