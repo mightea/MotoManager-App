@@ -64,8 +64,9 @@ final class BatteryMonitorHub: ObservableObject {
         let links = defaults.data(forKey: Self.linksKey)
             .flatMap { try? JSONDecoder().decode([String: MonitorLink].self, from: $0) } ?? [:]
         self.links = links
-        if let stored = defaults.object(forKey: Self.enabledKey) as? Bool {
-            isEnabled = stored
+        if defaults.object(forKey: Self.enabledKey) != nil {
+            // `bool`, not a cast: a launch argument arrives as text.
+            isEnabled = defaults.bool(forKey: Self.enabledKey)
         } else {
             // Linked before there was a switch: stays on. Stored, so that
             // removing the board later does not turn the feature off.
