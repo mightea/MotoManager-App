@@ -251,7 +251,7 @@ struct WorkshopView: View {
             } else {
                 documentsSection
                 vehicleSection
-                batteryMonitorSection
+                if monitorHub.isEnabled { batteryMonitorSection }
                 tirePressureSection
                 detailsSection
                 torqueSection

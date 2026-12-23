@@ -158,8 +158,9 @@ Singleton at `MotoManager/Networking/NetworkManager.swift`.
 - **Diagnostics** work against today's test firmware: the Zephyr text log over the Nordic UART Service. `MonitorLogParser.swift` is deliberately tolerant (the line format is not a contract): unknown lines stay text. `MonitorSessionRecorder.swift` writes a recording as plain text with the phone's time per row; `RecordedSession` re-parses a file, so stored recordings follow parser changes.
 - **Configuration** follows `docs/moto-monitor-config-protocol.md`, a proposal the firmware does not implement yet. `MonitorConfigProtocol.swift` is that document in code — **change both together**.
 - Everything above the radio goes through the `MonitorTransport` protocol. `CoreBluetoothMonitorTransport` is the real one (the app's only own CoreBluetooth use; needs hardware, not unit-tested); `MockMonitorTransport` simulates a board per the spec and is offered as "Demo-Monitor" in the simulator (or with the `-MonitorDemo` launch argument).
+- **Off by default**: the switch "Batteriemonitor" in the settings (`BatteryMonitorHub.isEnabled`, UserDefaults on this device only, unknown to the server and the webapp) shows the section and asks for Bluetooth. An installation that already had a linked board starts with it on.
 - The bike ↔ board link lives in UserDefaults on the device (`BatteryMonitorHub`, keyed by server host + motorcycle id), not on the server.
-- Recording continues in the background via the `bluetooth-central` background mode (`Supporting/Info.plist`). The `CBCentralManager` is created lazily (first use asks for the Bluetooth permission) — except at launch when a recording was running (`resumeInterruptedRecording`).
+- Recording continues in the background via the `bluetooth-central` background mode (`Supporting/Info.plist`). The `CBCentralManager` is created lazily (first use asks for the Bluetooth permission, normally when the switch is turned on) — except at launch when a recording was running (`resumeInterruptedRecording`).
 
 ## UI / Visual Style
 

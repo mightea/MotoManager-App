@@ -80,6 +80,9 @@ final class MonitorCentral: NSObject, ObservableObject {
     /// The user has allowed Bluetooth for the app.
     static var isAuthorized: Bool { CBCentralManager.authorization == .allowedAlways }
 
+    /// The user (or a restriction) has refused Bluetooth for the app.
+    static var isDenied: Bool { [.denied, .restricted].contains(CBCentralManager.authorization) }
+
     private var manager: CBCentralManager?
     private var transports: [UUID: CoreBluetoothMonitorTransport] = [:]
     private var wantsScan = false
@@ -97,6 +100,11 @@ final class MonitorCentral: NSObject, ObservableObject {
         ])
         self.manager = manager
         return manager
+    }
+
+    /// Makes iOS ask for the permission, unless it has been answered already.
+    func requestPermission() {
+        if CBCentralManager.authorization == .notDetermined { activate() }
     }
 
     var linkState: MonitorLinkState? {

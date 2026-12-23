@@ -24,6 +24,9 @@ private struct ActiveRecording: Codable {
 final class BatteryMonitorHub: ObservableObject {
     static let shared = BatteryMonitorHub(relay: .shared)
 
+    /// The switch in the settings. Off, nothing of the battery monitor shows
+    /// and Bluetooth stays untouched. Kept on this device only.
+    @Published private(set) var isEnabled: Bool
     @Published private(set) var links: [String: MonitorLink]
     /// The last values heard per bike since the app started.
     @Published private(set) var latest: [String: BatterySnapshot] = [:]
@@ -37,24 +40,54 @@ final class BatteryMonitorHub: ObservableObject {
     private let makeTransport: (MonitorLink) -> MonitorTransport
     /// Where the boards' values go on their way to the server; `nil` in tests.
     private let relay: BatteryTelemetryRelay?
+    /// Makes iOS ask for Bluetooth if it has not asked yet.
+    private let requestBluetooth: @MainActor () -> Void
     private var isAppActive = false
 
+    private static let enabledKey = "com.motomanager.batteryMonitor.enabled"
     private static let linksKey = "com.motomanager.batteryMonitor.links"
     private static let recordingKey = "com.motomanager.batteryMonitor.activeRecording"
 
     init(defaults: UserDefaults = .standard,
          sessionsRoot: URL? = nil,
          makeTransport: ((MonitorLink) -> MonitorTransport)? = nil,
-         relay: BatteryTelemetryRelay? = nil) {
+         relay: BatteryTelemetryRelay? = nil,
+         requestBluetooth: @escaping @MainActor () -> Void = { MonitorCentral.shared.requestPermission() }) {
         self.defaults = defaults
         self.relay = relay
+        self.requestBluetooth = requestBluetooth
         self.sessionsRoot = sessionsRoot ?? URL.applicationSupportDirectory.appendingPathComponent("MonitorSessions")
         self.makeTransport = makeTransport ?? { link in
             if link.isDemo { return MockMonitorTransport() }
             return CoreBluetoothMonitorTransport(identifier: link.peripheralId)
         }
-        links = defaults.data(forKey: Self.linksKey)
+        let links = defaults.data(forKey: Self.linksKey)
             .flatMap { try? JSONDecoder().decode([String: MonitorLink].self, from: $0) } ?? [:]
+        self.links = links
+        if let stored = defaults.object(forKey: Self.enabledKey) as? Bool {
+            isEnabled = stored
+        } else {
+            // Linked before there was a switch: stays on. Stored, so that
+            // removing the board later does not turn the feature off.
+            isEnabled = !links.isEmpty
+            if isEnabled { defaults.set(true, forKey: Self.enabledKey) }
+        }
+    }
+
+    /// Turning it on asks for Bluetooth; turning it off disconnects and ends
+    /// a running recording. Links and recordings are kept.
+    func setEnabled(_ enabled: Bool) {
+        guard enabled != isEnabled else { return }
+        isEnabled = enabled
+        defaults.set(enabled, forKey: Self.enabledKey)
+        if enabled {
+            requestBluetooth()
+        } else {
+            connections.values.forEach { $0.shutDown() }
+            connections = [:]
+            connectedKeys = []
+        }
+        updateListening()
     }
 
     /// Motorcycle ids are only unique per server, so the key carries the host.
@@ -160,7 +193,7 @@ final class BatteryMonitorHub: ObservableObject {
         let hasBoard = links.values.contains { !$0.isDemo }
         // Only where Bluetooth is already allowed: listening must never be
         // what makes iOS ask.
-        let listen = isAppActive && hasBoard && MonitorCentral.isAuthorized
+        let listen = isEnabled && isAppActive && hasBoard && MonitorCentral.isAuthorized
         let central = MonitorCentral.shared
         if listen {
             central.onMeasurement = { [weak self] peripheralId, broadcast, rssi in
@@ -194,9 +227,9 @@ final class BatteryMonitorHub: ObservableObject {
 
     /// Call at launch. If a recording was running, connects again and
     /// continues it. Does nothing otherwise, so Bluetooth stays untouched
-    /// (and unasked for) until the user opens the monitor.
+    /// (and unasked for) until the user turns the monitor on.
     func resumeInterruptedRecording() {
-        guard let data = defaults.data(forKey: Self.recordingKey),
+        guard isEnabled, let data = defaults.data(forKey: Self.recordingKey),
               let record = try? JSONDecoder().decode(ActiveRecording.self, from: data) else { return }
         let url = sessionsDirectory(for: record.bikeKey).appendingPathComponent(record.fileName)
         guard let connection = connection(for: record.bikeKey, bikeName: record.bikeName),

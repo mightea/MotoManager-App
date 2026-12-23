@@ -11,6 +11,9 @@ struct SettingsView: View {
     @Environment(\.dismiss) var dismiss
     @ObservedObject private var reminders = MaintenanceReminderScheduler.shared
     @ObservedObject private var offlineStore = DocumentOfflineStore.shared
+    @ObservedObject private var monitorHub = BatteryMonitorHub.shared
+    /// Publishes when the Bluetooth permission has been answered.
+    @ObservedObject private var monitorCentral = MonitorCentral.shared
     @State private var confirmingLogout = false
 
     /// "v0.2.0 (302)" — CI stamps MARKETING_VERSION and the build number
@@ -28,6 +31,7 @@ struct SettingsView: View {
                 syncSection
                 maintenanceSection
                 documentsSection
+                batteryMonitorSection
                 aiAccessSection
                 logoutSection
             }
@@ -188,6 +192,35 @@ struct SettingsView: View {
         guard !entries.isEmpty else { return "Keine" }
         let bytes = entries.reduce(Int64(0)) { $0 + offlineStore.size(of: $1) }
         return "\(entries.count) · " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    // MARK: - Battery monitor
+
+    private var batteryMonitorSection: some View {
+        Section {
+            Toggle(isOn: Binding(
+                get: { monitorHub.isEnabled },
+                set: { monitorHub.setEnabled($0) }
+            )) {
+                Label("Batteriemonitor", systemImage: "minus.plus.batteryblock")
+            }
+            .tint(Theme.Colors.primary)
+            .accessibilityIdentifier("settings.batteryMonitor")
+            if monitorHub.isEnabled && MonitorCentral.isDenied {
+                Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    Label("Bluetooth in den iOS-Einstellungen erlauben", systemImage: "arrow.up.forward.app")
+                        .font(.footnote)
+                }
+            }
+        } header: {
+            Text("Zubehör")
+        } footer: {
+            Text("Für Motorräder mit einem Bluetooth-Batteriemonitor. Zeigt den Batteriestatus im Tab Technik und benötigt Bluetooth.")
+        }
     }
 
     // MARK: - AI access (MCP)

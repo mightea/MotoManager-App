@@ -578,6 +578,71 @@ struct MonitorRecordingTests {
         #expect(recorded.rows.allSatisfy { abs($0.date.timeIntervalSinceNow) < 60 })
     }
 
+    @Test func theSwitchIsOffUntilTurnedOnAndThenAsksForBluetooth() throws {
+        let suite = "monitor-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var requests = 0
+        let hub = BatteryMonitorHub(defaults: defaults, requestBluetooth: { requests += 1 })
+        #expect(!hub.isEnabled)
+        #expect(requests == 0)
+
+        hub.setEnabled(true)
+        #expect(hub.isEnabled)
+        #expect(requests == 1)
+
+        // The choice survives a relaunch, which does not ask again.
+        let relaunched = BatteryMonitorHub(defaults: defaults, requestBluetooth: { requests += 1 })
+        #expect(relaunched.isEnabled)
+        #expect(requests == 1)
+    }
+
+    @Test func aBoardLinkedBeforeTheSwitchExistedKeepsItOn() throws {
+        let suite = "monitor-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let link = MonitorLink(peripheralId: UUID(), deviceName: "moto-monitor", linkedAt: Date())
+        BatteryMonitorHub(defaults: defaults, requestBluetooth: {}).setLink(link, for: "host_39")
+
+        let updated = BatteryMonitorHub(defaults: defaults, requestBluetooth: {})
+        #expect(updated.isEnabled)
+        // Removing the board does not turn the feature off.
+        updated.removeLink(for: "host_39")
+        #expect(BatteryMonitorHub(defaults: defaults, requestBluetooth: {}).isEnabled)
+    }
+
+    @Test func turningTheSwitchOffEndsTheRecordingAndKeepsTheLink() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = "monitor-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var transports = 0
+        let makeHub = {
+            BatteryMonitorHub(defaults: defaults, sessionsRoot: directory, makeTransport: { _ in
+                transports += 1
+                return MockMonitorTransport(measurementInterval: nil)
+            }, requestBluetooth: {})
+        }
+        let hub = makeHub()
+        hub.setEnabled(true)
+        hub.setLink(MonitorLink(peripheralId: UUID(), deviceName: "moto-monitor", linkedAt: Date()), for: "host_39")
+        let connection = try #require(hub.connection(for: "host_39", bikeName: "BMW R 100/7"))
+        connection.startRecording()
+        #expect(connection.isRecording)
+
+        hub.setEnabled(false)
+        #expect(!connection.isRecording)
+        #expect(hub.link(for: "host_39") != nil)
+        #expect(hub.connectedKeys.isEmpty)
+
+        // Nothing connects again at the next launch.
+        let relaunched = makeHub()
+        relaunched.resumeInterruptedRecording()
+        #expect(!relaunched.isEnabled)
+        #expect(transports == 1)
+    }
+
     @Test func aRelaunchContinuesTheSameFile() throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
