@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.0](https://github.com/mightea/MotoManager-App/compare/v0.26.0...v0.27.0) (2026-12-24)
+
+
+### Features
+
+* show start attempts and failed starts of the battery monitor ([aa597eb](https://github.com/mightea/MotoManager-App/commit/aa597eba19c5bae61f7da70e1e57a67ea32be115))
+
 ## [0.26.0](https://github.com/mightea/MotoManager-App/compare/v0.25.0...v0.26.0) (2026-12-23)
 
 
