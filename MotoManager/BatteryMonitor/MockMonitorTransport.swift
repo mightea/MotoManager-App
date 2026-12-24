@@ -131,41 +131,56 @@ final class MockMonitorTransport: MonitorTransport {
     }
 
     /// A complete crank capture: 10 samples before the trigger, one every
-    /// 20 ms for 3 s, and the summary line.
-    func emitCrank(before: Int = 12_650, minimum: Int = 9_480) {
+    /// 20 ms for 3 s, the summary and the attempt, as firmware 0.2.11 sends
+    /// them. Attempts after the first pass the first one's voltage.
+    func emitCrank(before: Int = 12_650, minimum: Int = 9_480, attempt: Int = 1, first: Int? = nil,
+                   started: Bool = true) {
+        let first = first ?? minimum
         emitLine("crank detected: \(before - 1200) mV, 1200 mV below the last reading")
         for k in stride(from: -200, to: 0, by: 20) {
             emitLine("  t \(String(format: "%5d", k)) ms  \(Self.volts(before, width: 2)) V")
         }
         var below = 0
         for t in stride(from: 0, to: 3000, by: 20) {
-            let mv = Self.crankVoltage(at: t, before: before, minimum: minimum)
+            let mv = Self.crankVoltage(at: t, before: before, minimum: minimum, started: started)
             if mv < before - 1000 { below += 20 }
             emitLine("  t \(String(format: "%5d", t)) ms  \(Self.volts(mv, width: 2)) V")
         }
-        let rating = minimum >= 10_000 ? "good" : (minimum >= 9_600 ? "weak" : "replace battery")
-        emitLine("crank: before \(Self.volts(before)) V, minimum \(Self.volts(minimum)) V at 20 ms, "
-            + "below \(Self.volts(before - 1000)) V for \(below) ms, after 3 s \(Self.volts(before + 1400)) V, "
+        let end = Self.crankVoltage(at: 2999, before: before, minimum: minimum, started: started)
+        let rating = first >= 10_000 ? "good" : (first >= 9_600 ? "weak" : "replace battery")
+        emitLine("crank: before \(Self.volts(before)) V, minimum \(Self.volts(minimum)) V at 60 ms, "
+            + "below \(Self.volts(before - 1000)) V for \(below) ms, watched 0 ms longer, end \(Self.volts(end)) V, "
             + "0 late samples -> \(rating)")
-        crankMinimum = minimum
+        emitLine("crank: attempt \(attempt), crank voltage \(Self.volts(minimum)) V, starter 900 ms, "
+            + "\(started ? "started" : "not started yet"); the first attempt (\(first) mV) rates the battery")
+        crankMinimum = first
         uptimeMilliseconds += 3200
     }
 
-    /// Inrush dip, cranking plateau with compression ripple, then the alternator takes over.
-    private static func crankVoltage(at t: Int, before: Int, minimum: Int) -> Int {
+    /// The result of the attempts, once the board knows it.
+    func emitStart(started: Bool = true, attempts: Int = 1, starter: Int = 900, first: Int = 9_480, lowest: Int = 9_480) {
+        emitLine("start: \(started ? "engine started" : "engine did not start") after \(attempts) "
+            + "attempt\(attempts == 1 ? "" : "s"), starter \(starter) ms, first \(first) mV, lowest \(lowest) mV")
+    }
+
+    /// First dip, cranking plateau with compression ripple, then the
+    /// alternator takes over, or the voltage recovers if the engine did not fire.
+    private static func crankVoltage(at t: Int, before: Int, minimum: Int, started: Bool) -> Int {
+        let end = started ? before + 1400 : before - 100
         switch t {
         case ..<20: return before - 600
-        case ..<40: return minimum
+        case ..<60: return minimum + 300
+        case ..<80: return minimum
         case ..<900:
             let ripple = Int(180 * sin(Double(t) / 35))
             return minimum + 900 + ripple
         default:
             let rise = min(1.0, Double(t - 900) / 700)
-            return minimum + 900 + Int(Double(before + 1400 - minimum - 900) * rise)
+            return minimum + 900 + Int(Double(end - minimum - 900) * rise)
         }
     }
 
-    /// Parked, a start after ten seconds, then a ride with a charging battery.
+    /// Parked, a failed start after ten seconds, a second one that works, then a ride with a charging battery.
     private func simulateRide(every interval: Duration) async {
         emitLine("phone connected")
         emitLine("log over Bluetooth on")
@@ -176,8 +191,11 @@ final class MockMonitorTransport: MonitorTransport {
                 if tick < 5 {
                     emitMeasurement(millivolts: 12_640 + wobble / 4, soc: 95)
                 } else if tick == 5 {
-                    emitCrank()
-                    emitLine("engine running (14180 mV)")
+                    emitCrank(minimum: 9_780, started: false)
+                } else if tick == 6 {
+                    emitCrank(before: 12_550, minimum: 9_480, attempt: 2, first: 9_780)
+                    emitLine("engine running (crank, voltage rose, 14180 mV, ripple 52 mV)")
+                    emitStart(attempts: 2, starter: 1_800, first: 9_780, lowest: 9_480)
                 } else {
                     emitMeasurement(millivolts: 14_180 + wobble, soc: 95, centiCelsius: 1800 + tick * 5,
                                     running: true, charging: true)

@@ -308,7 +308,8 @@ nonisolated struct MonitorSettingsField: Identifiable, @unchecked Sendable {
 
     static let crank: [MonitorSettingsField] = [
         .init(id: "crankTriggerDrop", label: "Auslöser: Spannungseinbruch", unit: "V", range: 300...3000, decimals: 3,
-              hint: "Einbruch gegenüber der letzten Messung, der eine Startaufzeichnung auslöst.",
+              hint: "Einbruch gegenüber der letzten Messung, der eine Startaufzeichnung auslöst. Als Startvorgang zählt "
+                + "ab Firmware 0.2.11 erst ein Einbruch von mindestens 1,5 V.",
               keyPath: \.crankTriggerDrop),
         .init(id: "crankMinDuration", label: "Mindestdauer", unit: "ms", range: 50...1000,
               hint: "Kürzere Einbrüche zählen nicht als Startvorgang.",

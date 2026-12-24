@@ -118,6 +118,52 @@ struct MonitorLogParserTests {
             belowVoltage: 11.65, belowMilliseconds: 870, rating: "replace battery")))
     }
 
+    /// Firmware 0.2.11: new summary line, then the attempt, later the series.
+    @Test func parsesStartAttemptsAndSeries() {
+        #expect(MonitorLogParser.parse(
+            "[00:01:03.500,000] <inf> moto: crank: before 12.100 V, minimum 8.037 V at -1 ms, below 11.100 V for 2990 ms, "
+                + "watched 4200 ms longer, end 11.950 V, 0 late samples -> weak").content
+            == .crankSummary(CrankSummary(before: 12.1, minimum: 8.037, belowVoltage: 11.1, belowMilliseconds: 2990,
+                                          rating: "weak", watchedLongerMilliseconds: 4200)))
+        func attempt(_ outcome: String) -> MonitorLogContent {
+            MonitorLogParser.parse("<inf> moto: crank: attempt 2, crank voltage 8.738 V, starter 300 ms, \(outcome); "
+                + "the first attempt (9310 mV) rates the battery").content
+        }
+        func expected(_ outcome: CrankAttempt.Outcome) -> MonitorLogContent {
+            .crankAttempt(CrankAttempt(number: 2, crankVoltage: 8.738, starterMilliseconds: 300, outcome: outcome,
+                                       firstVoltage: 9.31))
+        }
+        #expect(attempt("started") == expected(.started))
+        #expect(attempt("not started yet") == expected(.notStarted))
+        #expect(attempt("started or ignition off, waiting for the ripple") == expected(.unclear))
+
+        #expect(MonitorLogParser.parse("start: engine started after 1 attempt, starter 300 ms, first 8738 mV, lowest 8738 mV").content
+            == .crankSeries(CrankSeries(started: true, attempts: 1, starterMilliseconds: 300,
+                                        firstVoltage: 8.738, lowestVoltage: 8.738)))
+        #expect(MonitorLogParser.parse("start: engine did not start after 3 attempts, starter 4120 ms, first 9310 mV, lowest 8890 mV").content
+            == .crankSeries(CrankSeries(started: false, attempts: 3, starterMilliseconds: 4120,
+                                        firstVoltage: 9.31, lowestVoltage: 8.89)))
+    }
+
+    /// Firmware 0.2.10, from the K 75 S on 2026-12-24.
+    @Test func readsTheCrankVoltageOfTheOlderSummary() {
+        guard case .crankSummary(let summary) = MonitorLogParser.parse(
+            "[00:15:23.353,424] <inf> moto: crank: before 11.895 V, minimum 8.037 V at 17 ms, crank voltage 8.738 V (after 50 ms), "
+                + "below 10.895 V for 279 ms, after 3 s 12.716 V (started), 0 late samples -> replace battery").content
+        else { Issue.record("no summary"); return }
+        #expect(summary.minimum == 8.037)
+        #expect(summary.crankVoltage == 8.738)
+        #expect(summary.isCrank)
+    }
+
+    @Test func namesTheReasonForARejectedCapture() {
+        #expect(CrankRating.label(boardText: "not a crank: drop too small for a starter, ignition or lights on?")
+            == "Kein Startvorgang: Zündung oder Licht eingeschaltet?")
+        #expect(CrankRating.label(boardText: "not a crank: something new") == "Kein Startvorgang")
+        #expect(CrankRating.label(boardText: "good") == "gut")
+        #expect(CrankRating.label(boardText: "LiFePO4: no rating yet") == "LiFePO4: no rating yet")
+    }
+
     @Test func keepsUnknownLinesAsText() {
         let line = MonitorLogParser.parse("[00:00:01.000,000] <wrn> moto: VREF only 12 mV: is J2 pin 5 connected?")
         #expect(line.content == .text)
@@ -554,7 +600,64 @@ struct MonitorRecordingTests {
         #expect(connection.digest.traces.count == 1)
         #expect(connection.digest.traces.first?.samples.count == 160)
         #expect(connection.digest.traces.first?.summary?.rating == "replace battery")
+        #expect(connection.digest.traces.first?.attempt?.outcome == .started)
         #expect(connection.lines.last?.line.isWarning == false)
+    }
+
+    private func digest(_ lines: [String]) -> MonitorLogDigest {
+        var digest = MonitorLogDigest()
+        for line in lines { digest.consume(MonitorLogParser.parse(line), at: Date(timeIntervalSince1970: 1_800_000_000)) }
+        return digest
+    }
+
+    private func crank(_ number: Int, _ outcome: String, first: Int = 9_700) -> [String] {
+        ["crank: before 12.600 V, minimum 8.900 V at 17 ms, below 11.600 V for 900 ms, watched 0 ms longer, "
+            + "end 12.500 V, 0 late samples -> weak",
+         "crank: attempt \(number), crank voltage 9.700 V, starter 900 ms, \(outcome); the first attempt (\(first) mV) rates the battery"]
+    }
+
+    @Test func aSeriesGivesItsAttemptsTheResult() {
+        let ignition = "crank: before 12.600 V, minimum 11.700 V at 90 ms, below 11.600 V for 0 ms, watched 0 ms longer, "
+            + "end 11.900 V, 0 late samples -> not a crank: drop too small for a starter, ignition or lights on?"
+        let traces = digest(
+            crank(1, "not started yet")
+                + ["start: engine did not start after 1 attempt, starter 900 ms, first 9700 mV, lowest 9700 mV", ignition]
+                + crank(1, "not started yet") + crank(2, "started or ignition off, waiting for the ripple")
+                + ["start: engine started after 2 attempts, starter 1800 ms, first 9700 mV, lowest 9700 mV"]).traces
+        #expect(traces.map(\.isCrank) == [true, false, true, true])
+        #expect(traces.map { $0.attempt?.outcome } == [.notStarted, nil, .notStarted, .started])
+        // The first series keeps its own result.
+        #expect(traces.map { $0.series?.attempts } == [1, nil, 2, 2])
+        #expect(traces[2].crankVoltage == 9.7)
+    }
+
+    /// Two presses in the first capture: it is number 2, and the only one.
+    /// The older series before it never got a result.
+    @Test func aSeriesCanBeginWithTheSecondAttempt() {
+        let traces = digest(
+            crank(1, "not started yet", first: 9_600) + crank(2, "started")
+                + ["start: engine started after 2 attempts, starter 1800 ms, first 9700 mV, lowest 9700 mV"]).traces
+        #expect(traces.map { $0.series?.attempts } == [nil, 2])
+        #expect(traces[1].attempt?.outcome == .started)
+        #expect(traces[1].attempt?.ratesBattery == true)
+    }
+
+    @Test func aSeriesReportedAgainReplacesTheFirstReport() {
+        let traces = digest(
+            crank(1, "started") + ["start: engine started after 1 attempt, starter 900 ms, first 9700 mV, lowest 9700 mV"]
+                + crank(2, "not started yet")
+                + ["start: engine did not start after 2 attempts, starter 1800 ms, first 9700 mV, lowest 9700 mV"]).traces
+        #expect(traces.map { $0.attempt?.outcome } == [.started, .notStarted])
+        #expect(traces.map { $0.series?.started } == [false, false])
+    }
+
+    @Test func anAttemptLineWithoutItsCaptureIsIgnored() {
+        #expect(digest([crank(1, "started")[1]]).traces.isEmpty)
+        // The connection dropped before the first attempt line.
+        var interrupted = digest([crank(1, "started")[0]])
+        interrupted.endOfStream()
+        interrupted.consume(MonitorLogParser.parse(crank(2, "started")[1]), at: Date())
+        #expect(interrupted.traces.map(\.attempt) == [nil])
     }
 
     @Test func recordingSurvivesALossOfSignalAndReadsBack() throws {

@@ -77,12 +77,56 @@ nonisolated struct CrankSummary: Equatable, Sendable {
     var belowMilliseconds: Int?
     /// The firmware's verdict ("good", "weak", "replace battery", …).
     var rating: String?
+    /// The lowest voltage after the starter's inrush, which the rating uses.
+    /// In this line up to firmware 0.2.10, later in the attempt line.
+    var crankVoltage: Double?
+    /// The starter was held beyond the recorded samples (firmware 0.2.11).
+    var watchedLongerMilliseconds: Int?
+
+    /// `false` if the board decided that this was no starter (ignition
+    /// switched on, a lead off, …).
+    var isCrank: Bool { !(rating?.hasPrefix("not a crank") ?? false) }
+}
+
+/// The "crank: attempt …" line after the summary (firmware 0.2.11 and later).
+nonisolated struct CrankAttempt: Equatable, Sendable {
+    enum Outcome: Equatable, Sendable {
+        case started, notStarted
+        /// The board waits for the ripple to decide.
+        case unclear
+    }
+
+    /// Counts the starter presses of the series so far. One capture can hold
+    /// several, so numbers can be skipped.
+    var number: Int
+    /// Of the first press in this capture.
+    var crankVoltage: Double
+    var starterMilliseconds: Int
+    var outcome: Outcome
+    /// Of the first attempt of the series, which rates the battery.
+    var firstVoltage: Double
+
+    /// This capture has the first attempt. The number does not tell: two
+    /// presses in the first capture make it number 2.
+    var ratesBattery: Bool { crankVoltage == firstVoltage }
+}
+
+/// The "start: …" line: attempts within a minute of each other, and whether
+/// the engine ran in the end. The first attempt rates the battery.
+nonisolated struct CrankSeries: Equatable, Sendable {
+    var started: Bool
+    var attempts: Int
+    var starterMilliseconds: Int
+    var firstVoltage: Double
+    var lowestVoltage: Double
 }
 
 nonisolated enum MonitorLogContent: Equatable, Sendable {
     case measurement(MonitorMeasurement)
     case crankSample(CrankSample)
     case crankSummary(CrankSummary)
+    case crankAttempt(CrankAttempt)
+    case crankSeries(CrankSeries)
     /// Anything else; the text is in `MonitorLogLine.message`.
     case text
 }
@@ -147,6 +191,8 @@ nonisolated enum MonitorLogParser {
     private static func content(of message: String) -> MonitorLogContent {
         if let sample = crankSample(message) { return .crankSample(sample) }
         if let summary = crankSummary(message) { return .crankSummary(summary) }
+        if let attempt = crankAttempt(message) { return .crankAttempt(attempt) }
+        if let series = crankSeries(message) { return .crankSeries(series) }
         if let measurement = measurement(message) { return .measurement(measurement) }
         return .text
     }
@@ -197,6 +243,7 @@ nonisolated enum MonitorLogParser {
 
     // "crank: before 12.650 V, minimum 9.479 V at 35 ms, below 11.650 V for 870 ms,
     //  after 3 s 12.410 V, 0 late samples -> good"
+    // Firmware 0.2.11: "… for 870 ms, watched 0 ms longer, end 12.410 V, 0 late samples -> good"
     private static func crankSummary(_ message: String) -> CrankSummary? {
         guard message.hasPrefix("crank:"),
               let before = message.firstMatch(of: #/before\s+(\d+(?:\.\d+)?)\s*V/#).flatMap({ Double($0.1) }),
@@ -204,13 +251,43 @@ nonisolated enum MonitorLogParser {
         else { return nil }
         guard let minimumVoltage = Double(minimum.1) else { return nil }
         var summary = CrankSummary(before: before, minimum: minimumVoltage)
-        summary.minimumAtMilliseconds = minimum.2.flatMap { Int($0) }
+        // -1: the minimum came after the recorded samples.
+        summary.minimumAtMilliseconds = minimum.2.flatMap { Int($0) }.flatMap { $0 < 0 ? nil : $0 }
+        summary.crankVoltage = message.firstMatch(of: #/crank voltage\s+(\d+(?:\.\d+)?)\s*V/#).flatMap { Double($0.1) }
+        summary.watchedLongerMilliseconds = message.firstMatch(of: #/watched\s+(\d+)\s*ms\s+longer/#)
+            .flatMap { Int($0.1) }.flatMap { $0 > 0 ? $0 : nil }
         if let below = message.firstMatch(of: #/below\s+(\d+(?:\.\d+)?)\s*V\s+for\s+(\d+)\s*ms/#) {
             summary.belowVoltage = Double(below.1)
             summary.belowMilliseconds = Int(below.2)
         }
         if let rating = message.firstMatch(of: #/->\s*(.+?)\s*$/#) { summary.rating = String(rating.1) }
         return summary
+    }
+
+    // "crank: attempt 2, crank voltage 9.120 V, starter 1840 ms, not started yet;
+    //  the first attempt (9310 mV) rates the battery"
+    private static func crankAttempt(_ message: String) -> CrankAttempt? {
+        guard let match = message.firstMatch(
+            of: #/^crank: attempt\s+(\d+), crank voltage\s+(\d+(?:\.\d+)?)\s*V, starter\s+(\d+)\s*ms, ([^;]+); the first attempt \((\d+) mV\)/#),
+              let number = Int(match.1), let voltage = Double(match.2), let duration = Int(match.3),
+              let first = Double(match.5) else { return nil }
+        let outcome: CrankAttempt.Outcome = switch match.4.trimmingCharacters(in: .whitespaces) {
+        case "started": .started
+        case "not started yet": .notStarted
+        default: .unclear
+        }
+        return CrankAttempt(number: number, crankVoltage: voltage, starterMilliseconds: duration, outcome: outcome,
+                            firstVoltage: first / 1000)
+    }
+
+    // "start: engine started after 3 attempts, starter 4120 ms, first 9310 mV, lowest 8890 mV"
+    private static func crankSeries(_ message: String) -> CrankSeries? {
+        guard let match = message.firstMatch(
+            of: #/^start: engine (started|did not start) after\s+(\d+) attempts?, starter\s+(\d+)\s*ms, first\s+(\d+)\s*mV, lowest\s+(\d+)\s*mV/#),
+              let attempts = Int(match.2), let duration = Int(match.3),
+              let first = Double(match.4), let lowest = Double(match.5) else { return nil }
+        return CrankSeries(started: match.1 == "started", attempts: attempts, starterMilliseconds: duration,
+                           firstVoltage: first / 1000, lowestVoltage: lowest / 1000)
     }
 }
 
@@ -261,11 +338,19 @@ nonisolated struct CrankTrace: Equatable, Identifiable, Sendable {
     var receivedAt: Date
     var samples: [CrankSample] = []
     var summary: CrankSummary?
+    /// The outcome is corrected once the series is decided.
+    var attempt: CrankAttempt?
+    /// The series the attempt belongs to, once the board reported it.
+    var series: CrankSeries?
 
     var minimum: Double? { summary?.minimum ?? samples.map(\.voltage).min() }
+    /// Without the inrush where the board tells it, else the minimum.
+    var crankVoltage: Double? { attempt?.crankVoltage ?? summary?.crankVoltage ?? minimum }
+    var isCrank: Bool { summary?.isCrank ?? true }
 
     static func == (lhs: CrankTrace, rhs: CrankTrace) -> Bool {
         lhs.id == rhs.id && lhs.samples.count == rhs.samples.count && lhs.summary == rhs.summary
+            && lhs.attempt == rhs.attempt && lhs.series == rhs.series
     }
 }
 
@@ -293,7 +378,7 @@ nonisolated struct CrankTraceAssembler: Sendable {
             trace.summary = summary
             current = nil
             return trace
-        case .measurement, .text:
+        case .measurement, .crankAttempt, .crankSeries, .text:
             return nil
         }
     }

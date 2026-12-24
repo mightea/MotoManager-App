@@ -117,7 +117,10 @@ Meaning:
   `running_off_readings` consecutive readings below it switch it off.
 - `crank_trigger_drop_mv`: drop below the last reading that starts a crank capture.
   `crank_min_duration_ms`: a capture only counts as a crank if the voltage stays down this long.
+  Since firmware 0.2.11 it must also drop suddenly and by at least 1.5 V (fixed in the firmware, not
+  a setting), so switching the ignition on is not a crank.
 - Crank rating: minimum ≥ `crank_good_mv` good, below `crank_replace_mv` replace, between weak.
+  Since 0.2.11 attempts within 60 s of each other are one series and the first one is rated.
 - Charging: running and voltage ≥ `charge_ok_mv`. Above `overvoltage_mv`: safety flag.
 - `tx_power_dbm`: the firmware uses the nearest power the radio supports that is not above the
   value.

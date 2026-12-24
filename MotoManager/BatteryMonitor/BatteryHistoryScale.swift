@@ -163,6 +163,16 @@ nonisolated enum CrankRating: Sendable {
 
     /// The board's wording in German; a rating this app does not know stays as sent.
     static func label(boardText: String) -> String {
-        CrankRating(boardText: boardText)?.label ?? boardText
+        if let rating = CrankRating(boardText: boardText) { return rating.label }
+        guard boardText.hasPrefix("not a crank") else { return boardText }
+        let reasons = [
+            ("near 0 V", "Verbindung zur Batterie unterbrochen?"),
+            ("lead came off", "Kabel gelöst?"),
+            ("loose contact", "Wackelkontakt?"),
+            ("ignition or lights", "Zündung oder Licht eingeschaltet?"),
+            ("too short", "zu kurz"),
+        ]
+        let reason = reasons.first { boardText.contains($0.0) }?.1
+        return "Kein Startvorgang" + (reason.map { ": \($0)" } ?? "")
     }
 }

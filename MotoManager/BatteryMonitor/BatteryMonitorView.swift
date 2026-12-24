@@ -689,16 +689,31 @@ struct CrankTraceRow: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(MonitorFormat.time(trace.receivedAt))
-                if let rating = trace.summary?.rating {
-                    Text(CrankRating.label(boardText: rating)).font(.footnote).foregroundStyle(.secondary)
-                } else if trace.summary == nil {
-                    Text("unvollständig").font(.footnote).foregroundStyle(.secondary)
-                }
+                if let detail { Text(detail).font(.footnote).foregroundStyle(.secondary) }
             }
             Spacer()
-            if let minimum = trace.minimum {
-                Text(MonitorFormat.volts(minimum, digits: 3)).monospacedDigit().foregroundStyle(.secondary)
+            if let voltage = trace.crankVoltage {
+                Text(MonitorFormat.volts(voltage, digits: 3)).monospacedDigit().foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private var detail: String? {
+        guard let summary = trace.summary else { return "unvollständig" }
+        let rating = summary.rating.map { CrankRating.label(boardText: $0) }
+        guard let attempt = trace.attempt else { return rating }
+        // The board rates the battery on the first attempt only.
+        return [attempt.number > 1 ? "\(attempt.number). Versuch" : nil, attempt.outcome.label,
+                attempt.ratesBattery ? rating : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+extension CrankAttempt.Outcome {
+    var label: String {
+        switch self {
+        case .started: "Motor gestartet"
+        case .notStarted: "nicht angesprungen"
+        case .unclear: "Ergebnis offen"
         }
     }
 }
@@ -738,12 +753,41 @@ struct CrankTraceView: View {
                     if let below = summary.belowVoltage, let duration = summary.belowMilliseconds {
                         LabeledContent("Unter \(MonitorFormat.volts(below, digits: 2))", value: "\(duration) ms")
                     }
-                    if let rating = summary.rating { LabeledContent("Bewertung", value: CrankRating.label(boardText: rating)) }
+                    if let longer = summary.watchedLongerMilliseconds {
+                        LabeledContent("Anlasser länger betätigt", value: "\(longer) ms")
+                    }
+                    if trace.attempt == nil, let voltage = summary.crankVoltage {
+                        LabeledContent("Startspannung", value: MonitorFormat.volts(voltage, digits: 3))
+                    }
+                    if let rating = summary.rating {
+                        LabeledContent(trace.attempt.map { !$0.ratesBattery } ?? false ? "Bewertung (1. Versuch)" : "Bewertung",
+                                       value: CrankRating.label(boardText: rating))
+                    }
                 } else {
                     Text("Die Zusammenfassung fehlt (Verbindung unterbrochen oder unbekanntes Format).")
                         .foregroundStyle(.secondary)
                 }
                 LabeledContent("Messpunkte", value: "\(trace.samples.count)")
+            }
+            if let attempt = trace.attempt {
+                Section("\(attempt.number). Versuch") {
+                    LabeledContent("Ergebnis", value: attempt.outcome.label)
+                    LabeledContent("Startspannung", value: MonitorFormat.volts(attempt.crankVoltage, digits: 3))
+                    LabeledContent("Anlasser", value: "\(attempt.starterMilliseconds) ms")
+                }
+            }
+            if let series = trace.series, series.attempts > 1 {
+                Section {
+                    LabeledContent("Ergebnis", value: series.started ? "Motor gestartet" : "nicht angesprungen")
+                    LabeledContent("Versuche", value: "\(series.attempts)")
+                    LabeledContent("Anlasser insgesamt", value: "\(series.starterMilliseconds) ms")
+                    LabeledContent("Erster Versuch", value: MonitorFormat.volts(series.firstVoltage, digits: 3))
+                    LabeledContent("Tiefste Startspannung", value: MonitorFormat.volts(series.lowestVoltage, digits: 3))
+                } header: {
+                    Text("Startserie")
+                } footer: {
+                    Text("Die Batterie wird nach dem ersten Versuch bewertet, weil jeder weitere sie zusätzlich entlädt.")
+                }
             }
         }
         .scrollContentBackground(.hidden)

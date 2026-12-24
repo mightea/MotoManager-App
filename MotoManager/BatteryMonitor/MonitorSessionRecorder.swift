@@ -148,6 +148,8 @@ nonisolated struct MonitorLogDigest: Sendable {
     private(set) var firstAt: Date?
     private(set) var lastAt: Date?
     private var assembler = CrankTraceAssembler()
+    /// The last trace is a crank whose attempt line is still to come.
+    private var awaitsAttempt = false
 
     /// Oldest points are dropped beyond this (live view); `nil` keeps all.
     var voltageLimit: Int?
@@ -169,11 +171,42 @@ nonisolated struct MonitorLogDigest: Sendable {
                 voltages.removeFirst(voltages.count - voltageLimit)
             }
         }
-        if let trace = assembler.consume(line, at: date) { traces.append(trace) }
+        switch line.content {
+        case .crankAttempt(let attempt):
+            if awaitsAttempt { traces[traces.count - 1].attempt = attempt }
+            awaitsAttempt = false
+        case .crankSeries(let series):
+            close(series)
+        default:
+            if let trace = assembler.consume(line, at: date) {
+                traces.append(trace)
+                awaitsAttempt = trace.summary != nil && trace.isCrank
+            }
+        }
+    }
+
+    /// Gives the attempts of the series its result. The board can report a
+    /// series again if the engine died and was cranked once more: then the
+    /// earlier attempts get the new report too.
+    private mutating func close(_ series: CrankSeries) {
+        var previous = series.attempts + 1
+        for index in traces.indices.reversed() {
+            guard let attempt = traces[index].attempt else { continue }
+            // The numbers rise within a series and all name the same first
+            // voltage. Anything else is an older series, which can lack a result.
+            guard attempt.number < previous, attempt.firstVoltage == series.firstVoltage else { break }
+            if attempt.number == series.attempts {
+                // The last attempt decided it.
+                traces[index].attempt?.outcome = series.started ? .started : .notStarted
+            }
+            traces[index].series = series
+            previous = attempt.number
+        }
     }
 
     /// The stream stopped: a capture without its summary still counts.
     mutating func endOfStream() {
+        awaitsAttempt = false
         if let trace = assembler.flush() { traces.append(trace) }
     }
 }
