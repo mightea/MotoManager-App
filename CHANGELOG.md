@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.1](https://github.com/mightea/MotoManager-App/compare/v0.27.0...v0.27.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* keep edit forms open when folding the iPhone Duo ([598405e](https://github.com/mightea/MotoManager-App/commit/598405e3a4d76d64d26ec55deb4d2ccdc95939bd))
+
 ## [0.27.0](https://github.com/mightea/MotoManager-App/compare/v0.26.0...v0.27.0) (2026-12-29)
 
 
