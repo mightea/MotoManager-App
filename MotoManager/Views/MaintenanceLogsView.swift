@@ -318,7 +318,7 @@ struct MaintenanceLogsView: View {
             if !intervalInsights.isEmpty {
                 Section {
                     ForEach(intervalInsights.sorted { $0.nextDate < $1.nextDate }) { insight in
-                        IntervalProgressRow(insight: insight, currentOdo: currentOdo)
+                        IntervalProgressRow(insight: insight, currentOdo: currentOdo, unit: viewModel.distanceUnit)
                     }
                 } header: {
                     HStack {
@@ -408,7 +408,7 @@ struct MaintenanceLogsView: View {
             StatTile(
                 eyebrow: "Letzte Wartung",
                 value: lastEntry.map { Formatters.dayMonth($0.date) } ?? "—",
-                unit: lastEntry.map { "bei \(Formatters.kilometers($0.odo))" }
+                unit: lastEntry.map { "bei \(Formatters.distance($0.odo, viewModel.distanceUnit))" }
             ),
             intervalTile
         ]
@@ -521,7 +521,7 @@ struct MaintenanceLogsView: View {
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         return VStack(alignment: .leading, spacing: 6) {
             Button { editingIssue = issue } label: {
-                IssueRow(issue: issue)
+                IssueRow(issue: issue, unit: viewModel.distanceUnit)
             }
             .buttonStyle(.plain)
             ForEach(linkedParts, id: \.clientId) { part in
@@ -685,7 +685,7 @@ struct MaintenanceLogsView: View {
             List {
                 Section {
                     ForEach(intervalInsights.sorted { $0.nextDate < $1.nextDate }) { insight in
-                        IntervalProgressRow(insight: insight, currentOdo: currentOdo)
+                        IntervalProgressRow(insight: insight, currentOdo: currentOdo, unit: viewModel.distanceUnit)
                     }
                 } header: {
                     HStack {
@@ -850,14 +850,14 @@ struct MaintenanceLogsView: View {
                             Button {
                                 selectedRecord = group.primary
                             } label: {
-                                MaintenanceGroupRow(group: group, fallbackCurrency: currency)
+                                MaintenanceGroupRow(group: group, fallbackCurrency: currency, unit: viewModel.distanceUnit)
                             }
                             .buttonStyle(.plain)
                             .selectedRecord(selectedRecord?.clientId == group.primary?.clientId)
                         case .issue(let issue):
                             issueRow(issue)
                         case .odometerChange(let change):
-                            OdometerChangeRow(change: change)
+                            OdometerChangeRow(change: change, unit: viewModel.distanceUnit)
                         }
                     }
                 } header: {
@@ -876,6 +876,7 @@ struct MaintenanceLogsView: View {
 /// were read off the new instrument. Edited from "Motorrad bearbeiten".
 private struct OdometerChangeRow: View {
     let change: OdometerChange
+    let unit: DistanceUnit
 
     var body: some View {
         HStack(spacing: 10) {
@@ -892,9 +893,9 @@ private struct OdometerChangeRow: View {
                 Text(change.isRollover ? "Tacho übergelaufen" : "Tacho ersetzt")
                     .scaledFont(15, weight: .semibold)
                     .foregroundStyle(.primary)
-                Text("\(Formatters.dayMonthName(change.date)) · \(Formatters.kilometers(change.readingBefore)) → "
-                    + "\(Formatters.kilometers(change.readingAfter)) · seither "
-                    + "\(change.offset >= 0 ? "+" : "−") \(Formatters.kilometers(abs(change.offset)))")
+                Text("\(Formatters.dayMonthName(change.date)) · \(Formatters.distance(change.readingBefore, unit)) → "
+                    + "\(Formatters.distance(change.readingAfter, unit)) · seither "
+                    + "\(change.offset >= 0 ? "+" : "−") \(Formatters.distance(abs(change.offset), unit))")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -947,6 +948,7 @@ private struct AttentionRow: View {
 
 private struct IssueRow: View {
     let issue: SDIssue
+    let unit: DistanceUnit
 
     /// Skeleton stand-in for the loading state (rendered `.redacted`).
     static var placeholder: some View {
@@ -1000,7 +1002,7 @@ private struct IssueRow: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(statusLabel) Mangel: \(issue.title), \(Formatters.mediumDate(issue.date)), Kilometerstand \(issue.odo)")
+        .accessibilityLabel("\(statusLabel) Mangel: \(issue.title), \(Formatters.mediumDate(issue.date)), \(Formatters.spokenOdometer(issue.odo, unit))")
     }
 
     /// Color follows the *status*, not the priority: elsewhere in the app
@@ -1059,6 +1061,7 @@ private struct IssueRow: View {
 private struct MaintenanceGroupRow: View {
     let group: MaintenanceGroup
     let fallbackCurrency: String
+    let unit: DistanceUnit
 
     /// Skeleton stand-in for the loading state (rendered `.redacted`).
     static var placeholder: some View {
@@ -1127,7 +1130,7 @@ private struct MaintenanceGroupRow: View {
     /// summary is free text and doesn't already say what kind of job it was.
     private var subtitle: String {
         var parts = [Formatters.dayMonthName(group.date)]
-        if group.odo > 0 { parts.append(Formatters.kilometers(group.odo)) }
+        if group.odo > 0 { parts.append(Formatters.distance(group.odo, unit)) }
         if group.count > 1 { parts.append("\(group.count) Einträge") }
         if let positions = MaintenanceGrouper.tirePositions(group) { parts.append(positions) }
         switch group.category {
@@ -1142,7 +1145,7 @@ private struct MaintenanceGroupRow: View {
     private var accessibilityText: String {
         var parts = ["\(group.category.label): \(group.summaries.joined(separator: ", "))"]
         parts.append("am \(Formatters.mediumDate(group.date))")
-        parts.append("Kilometerstand \(group.odo)")
+        parts.append(Formatters.spokenOdometer(group.odo, unit))
         if group.count > 1 { parts.append("\(group.count) Einträge") }
         if group.cost > 0 {
             parts.append("Kosten \(Formatters.currency(group.cost, code: group.currency ?? fallbackCurrency, fractionDigits: 0))")
@@ -1164,6 +1167,7 @@ struct MaintenanceLogsView_Previews: PreviewProvider {
 private struct IntervalProgressRow: View {
     let insight: MaintenanceInsight
     let currentOdo: Int
+    let unit: DistanceUnit
 
     private var months: (used: Int, total: Int) {
         let calendar = Calendar.current
@@ -1192,13 +1196,13 @@ private struct IntervalProgressRow: View {
 
     private var rule: String {
         var parts = [insight.intervalYears == 1 ? "jedes Jahr" : "alle \(insight.intervalYears) Jahre"]
-        if let kms = insight.intervalKms { parts.append("\(Formatters.kilometers(kms))") }
+        if let kms = insight.intervalKms { parts.append(Formatters.distance(kms, unit)) }
         return parts.joined(separator: " · ")
     }
 
     private var progressText: String {
         var text = "\(min(months.used, months.total)) von \(months.total) Monaten"
-        if let since = insight.kmsSinceLast, since > 0 { text += " · \(Formatters.kilometers(since))" }
+        if let since = insight.kmsSinceLast, since > 0 { text += " · \(Formatters.distance(since, unit))" }
         return text
     }
 

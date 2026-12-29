@@ -99,7 +99,7 @@ struct FuelDetailView: View {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
                     Text(longDate).font(.subheadline.weight(.bold))
-                    Text(Formatters.kilometers(record.odo) + (record.syncState.isPending ? " · nicht synchron" : ""))
+                    Text(Formatters.distance(record.odo, viewModel.distanceUnit) + (record.syncState.isPending ? " · nicht synchron" : ""))
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .combine)
@@ -240,7 +240,7 @@ struct FuelDetailView: View {
         }
         if let km = c?.distance {
             let since = c?.previous.map { "seit " + Formatters.dayMonthName($0.date) } ?? " "
-            items.append(("Strecke", "\(km) km", since, .secondary))
+            items.append(("Strecke", Formatters.distance(km, viewModel.distanceUnit), since, .secondary))
         } else {
             items.append(("Strecke", "—", "erste Tankung", .secondary))
         }
@@ -248,13 +248,13 @@ struct FuelDetailView: View {
             var note = " "
             var tint = Color.secondary
             if let avg = c?.averageCostPerKilometer {
-                let rp = (perKm - avg) * 100
+                let rp = (perKm - avg) * 100 * viewModel.distanceUnit.kilometersPerUnit
                 note = abs(rp) < 0.5 ? "≈ Schnitt" : String(format: "%@%.0f Rp. zu Ø", rp > 0 ? "+" : "−", abs(rp))
                 tint = abs(rp) < 0.5 ? .secondary : rp > 0 ? .orange : .green
             }
-            items.append(("Kosten / km", Formatters.costPerKilometer(perKm, currency: currency), note, tint))
+            items.append(("Kosten / \(viewModel.distanceUnit.rawValue)", Formatters.costPerKilometer(perKm, currency: currency, unit: viewModel.distanceUnit), note, tint))
         } else {
-            items.append(("Kosten / km", "—", " ", .secondary))
+            items.append(("Kosten / \(viewModel.distanceUnit.rawValue)", "—", " ", .secondary))
         }
         return items.map { (title: $0.0, value: $0.1, note: $0.2, tint: $0.3) }
     }
@@ -347,12 +347,18 @@ struct FuelDetailView: View {
     private var odometerRow: some View {
         let reading = viewModel.instrumentReading(total: record.odo, on: record.date)
         return HStack {
-            Text("Kilometerstand").foregroundStyle(.secondary)
+            Text(viewModel.distanceUnit == .mi ? "Tachostand" : "Kilometerstand").foregroundStyle(.secondary)
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
-                Text(Formatters.kilometers(record.odo)).fontWeight(.semibold).monospacedDigit()
+                Text(Formatters.distance(record.odo, viewModel.distanceUnit)).fontWeight(.semibold).monospacedDigit()
+                if viewModel.distanceUnit == .mi {
+                    Text(Formatters.kilometers(record.odo))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
                 if reading != record.odo {
-                    Text("Tacho \(Formatters.kilometers(reading))")
+                    Text("Tacho \(Formatters.distance(reading, viewModel.distanceUnit))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()

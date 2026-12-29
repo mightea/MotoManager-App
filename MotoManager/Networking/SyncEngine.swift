@@ -167,6 +167,20 @@ final class SyncEngine: ObservableObject {
         refreshStatus()
     }
 
+    /// Pushes everything and reports whether no record of the bike that
+    /// carries an odometer reading is left waiting on this device.
+    func flushOdometerRecords(motorcycleId: Int) async -> Bool {
+        // `sync` returns at once while another run is in flight; let it end.
+        for _ in 0..<50 where isSyncing { try? await Task.sleep(for: .milliseconds(200)) }
+        await sync(motorcycleIds: [motorcycleId])
+        let records = (try? context.fetch(FetchDescriptor<SDMaintenanceRecord>(
+            predicate: #Predicate { $0.motorcycleId == motorcycleId })))
+        let issues = (try? context.fetch(FetchDescriptor<SDIssue>(
+            predicate: #Predicate { $0.motorcycleId == motorcycleId })))
+        guard let records, let issues else { return false }
+        return !records.contains { $0.syncState.isPending } && !issues.contains { $0.syncState.isPending }
+    }
+
     /// Fire-and-forget trigger after a local write.
     func requestSync(motorcycleIds: [Int]) {
         Task { await sync(motorcycleIds: motorcycleIds) }

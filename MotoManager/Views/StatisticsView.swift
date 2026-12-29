@@ -72,6 +72,8 @@ struct StatisticsView: View {
     private var wide: Bool { width >= 700 }
     private var ids: [Int] { garage ? fleetVM.motorcycles.map(\.id) : [detailVM.motorcycle.id] }
     private var stats: BikeStatistics { model.stats }
+    /// The garage adds up bikes with either unit, so it stays in km.
+    private var unit: DistanceUnit { garage ? .km : detailVM.motorcycle.distanceUnit }
     private var bikeName: String { "\(detailVM.motorcycle.make) \(detailVM.motorcycle.model)" }
 
     var body: some View {
@@ -165,9 +167,9 @@ struct StatisticsView: View {
     private var hero: some View {
         let km = stats.distance(period)
         let tiles: [StatTile] = [
-            StatTile(eyebrow: "Kosten / km",
-                     value: stats.costPerKilometer(period).map { Formatters.costPerKilometer($0, currency: "CHF") } ?? "—",
-                     unit: km > 0 ? Formatters.kilometers(km) : "keine km", accent: Theme.Colors.primary),
+            StatTile(eyebrow: "Kosten / \(unit.rawValue)",
+                     value: stats.costPerKilometer(period).map { Formatters.costPerKilometer($0, currency: "CHF", unit: unit) } ?? "—",
+                     unit: km > 0 ? Formatters.distance(km, unit) : "keine \(unit.rawValue)", accent: Theme.Colors.primary),
             StatTile(eyebrow: CostKind.fuel.label, value: chf(stats.total(period, kind: .fuel)),
                      unit: String(format: "%.0f Liter", stats.liters(period))),
             StatTile(eyebrow: "Unterhalt",
@@ -268,7 +270,7 @@ struct StatisticsView: View {
         let years = stats.kilometresPerYear()
         let maxKm = max(1, years.map(\.km).max() ?? 1)
         return VStack(alignment: .leading, spacing: Theme.Spacing.m - 4) {
-            Text("Gefahrene Kilometer").font(.headline)
+            Text("Gefahrene \(unit.name)").font(.headline)
             ForEach(years, id: \.year) { entry in
                 HStack(spacing: Theme.Spacing.s) {
                     Text(String(entry.year)).font(.subheadline.weight(.bold)).frame(width: 46, alignment: .leading)
@@ -280,7 +282,7 @@ struct StatisticsView: View {
                         }
                     }
                     .frame(height: 14)
-                    Text(Formatters.kilometers(entry.km)).font(.subheadline).monospacedDigit()
+                    Text(Formatters.distance(entry.km, unit)).font(.subheadline).monospacedDigit()
                         .frame(width: 90, alignment: .trailing)
                 }
                 .accessibilityElement(children: .combine)
@@ -383,19 +385,19 @@ struct StatisticsView: View {
     // MARK: - Report
 
     var reportText: String {
-        Self.report(stats: stats, title: garage ? "Ganze Garage" : bikeName, period: period)
+        Self.report(stats: stats, title: garage ? "Ganze Garage" : bikeName, period: period, unit: unit)
     }
 
     /// The period as plain text for sharing.
-    static func report(stats: BikeStatistics, title: String, period: StatsPeriod) -> String {
+    static func report(stats: BikeStatistics, title: String, period: StatsPeriod, unit: DistanceUnit = .km) -> String {
         func chf(_ value: Double) -> String { Formatters.currency(value, code: "CHF", fractionDigits: 0) }
         var lines = ["MotoManager · Statistik", title, period.label, "",
                      "Gesamtkosten: \(chf(stats.total(period)))"]
         for kind in CostKind.allCases { lines.append("\(kind.label): \(chf(stats.total(period, kind: kind)))") }
         let km = stats.distance(period)
-        if km > 0 { lines.append("Gefahren: \(Formatters.kilometers(km))") }
+        if km > 0 { lines.append("Gefahren: \(Formatters.distance(km, unit))") }
         if let perKm = stats.costPerKilometer(period) {
-            lines.append("Kosten pro km: \(Formatters.costPerKilometer(perKm, currency: "CHF"))")
+            lines.append("Kosten pro \(unit.rawValue): \(Formatters.costPerKilometer(perKm, currency: "CHF", unit: unit))")
         }
         return lines.joined(separator: "\n")
     }
@@ -413,7 +415,7 @@ struct StatisticsTab: View {
         let year = Calendar.current.component(.year, from: Date())
         return StatisticsView.report(stats: model.stats,
                                      title: "\(detailVM.motorcycle.make) \(detailVM.motorcycle.model)",
-                                     period: .year(year))
+                                     period: .year(year), unit: detailVM.motorcycle.distanceUnit)
     }
 
     var body: some View {

@@ -226,7 +226,7 @@ private struct GarageRow: View {
                 Text(year).monospaced()
                 Text("·").opacity(0.6)
             }
-            Text("\(odo) km").monospaced()
+            Text("\(motorcycle.distanceUnit.value(fromKilometers: odo)) \(motorcycle.distanceUnit.rawValue)").monospaced()
             if let plate, !plate.isEmpty {
                 Text("·").opacity(0.6)
                 Text(plate).monospaced()

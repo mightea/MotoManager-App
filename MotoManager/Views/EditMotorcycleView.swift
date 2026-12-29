@@ -35,6 +35,7 @@ struct EditMotorcycleView: View {
     @State private var errorMessage: String?
     /// The odometer change being edited, or a placeholder for a new one.
     @State private var odometerChangeTarget: OdometerChangeTarget?
+    @State private var showingUnitSheet = false
 
     init(viewModel: MotorcycleViewModel, motorcycle: Motorcycle) {
         self.viewModel = viewModel
@@ -127,6 +128,7 @@ struct EditMotorcycleView: View {
             FormToggleRow(title: "Beiwagen", subtitle: "Schaltet die Beiwagen-Werte beim Reifendruck frei.",
                           isOn: $hasSidecar)
 
+            odometerUnitSection
             odometerChangesSection
 
             if !connectivity.isOnline {
@@ -136,7 +138,11 @@ struct EditMotorcycleView: View {
             }
         }
         .sheet(item: $odometerChangeTarget) { target in
-            OdometerChangeSheet(viewModel: viewModel, motorcycle: motorcycle, existing: target.change)
+            OdometerChangeSheet(viewModel: viewModel, motorcycle: current, existing: target.change)
+                .glassSheet()
+        }
+        .sheet(isPresented: $showingUnitSheet) {
+            OdometerUnitSheet(viewModel: viewModel, motorcycle: current)
                 .glassSheet()
         }
         .sheet(isPresented: $showingVinScanner) {
@@ -160,12 +166,41 @@ struct EditMotorcycleView: View {
         }
     }
 
-    // MARK: - Odometer changes
+    // MARK: - Odometer unit and changes
 
-    /// Live list (the sheet's `motorcycle` is a snapshot from when it opened).
-    private var odometerChanges: [OdometerChange] {
-        viewModel.motorcycles.first { $0.id == motorcycle.id }?.odometerChangeList
-            ?? motorcycle.odometerChangeList
+    /// Live copy (the sheet's `motorcycle` is a snapshot from when it opened).
+    private var current: Motorcycle {
+        viewModel.motorcycles.first { $0.id == motorcycle.id } ?? motorcycle
+    }
+
+    private var odometerChanges: [OdometerChange] { current.odometerChangeList }
+
+    private var odometerUnitSection: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.s) {
+            FormLabel("Tacho-Einheit")
+            Button { showingUnitSheet = true } label: {
+                HStack(spacing: Theme.Spacing.s) {
+                    Text(current.distanceUnit.name)
+                        .scaledFont(15, weight: .semibold)
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text(current.distanceUnit == .mi ? "Auf Kilometer umstellen" : "Auf Meilen umstellen")
+                        .scaledFont(13)
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .scaledFont(13, weight: .semibold)
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, Theme.Spacing.m)
+                .padding(.vertical, 12)
+                .frame(minHeight: 44)
+                .background(Theme.Colors.glassBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.field))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!connectivity.isOnline)
+            .accessibilityIdentifier("motorcycle.odometerUnit")
+        }
     }
 
     private var odometerChangesSection: some View {
@@ -180,8 +215,8 @@ struct EditMotorcycleView: View {
                             Text("\(Formatters.mediumDate(change.date)) · \(change.isRollover ? "Überlauf" : "Tacho ersetzt")")
                                 .scaledFont(15, weight: .semibold)
                                 .foregroundStyle(.primary)
-                            Text("\(Formatters.kilometers(change.readingBefore)) → \(Formatters.kilometers(change.readingAfter))"
-                                + " · \(change.offset >= 0 ? "+" : "−") \(Formatters.kilometers(abs(change.offset)))")
+                            Text("\(Formatters.distance(change.readingBefore, current.distanceUnit)) → \(Formatters.distance(change.readingAfter, current.distanceUnit))"
+                                + " · \(change.offset >= 0 ? "+" : "−") \(Formatters.distance(abs(change.offset), current.distanceUnit))")
                                 .scaledFont(13)
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
@@ -207,7 +242,7 @@ struct EditMotorcycleView: View {
                     .frame(minHeight: 44)
             }
             .disabled(!connectivity.isOnline)
-            Text("Für ersetzte Tachos und Zähler, die nach 99'999 km wieder bei 0 beginnen.")
+            Text("Für ersetzte Tachos und Zähler, die nach 99'999 \(current.distanceUnit.rawValue) wieder bei 0 beginnen.")
                 .scaledFont(12)
                 .foregroundStyle(.secondary)
         }

@@ -5,6 +5,8 @@ import SwiftUI
 struct AddIssueView: View {
     @ObservedObject var viewModel: MotorcycleDetailViewModel
     let existingIssue: SDIssue?
+    /// Instrument reading the field was prefilled with, in km.
+    private let initialOdo: Int
     /// The inventory, for linking spare parts to an existing defect.
     let partsVM: PartsViewModel?
     @ObservedObject private var issueLinks = IssuePartLinkStore.shared
@@ -27,14 +29,16 @@ struct AddIssueView: View {
         self.viewModel = viewModel
         self.existingIssue = existingIssue
         self.partsVM = partsVM
+        // The field holds what the instrument shows (see `Odometer`).
+        initialOdo = existingIssue.map { viewModel.instrumentReading(total: $0.odo, on: $0.date) }
+            ?? viewModel.currentInstrumentReading
+        _odo = State(initialValue: viewModel.odometerFieldText(initialOdo))
         _showingPartPicker = State(initialValue: false)
         if let issue = existingIssue {
             _title = State(initialValue: issue.title)
             _notes = State(initialValue: NoteMarkup.attributedString(
                 NoteMarkup.resolve(description: issue.recordDescription, markup: issue.descriptionMarkup)))
             _notesSelection = State(initialValue: AttributedTextSelection())
-            // The field holds what the instrument shows (see `Odometer`).
-            _odo = State(initialValue: "\(viewModel.instrumentReading(total: issue.odo, on: issue.date))")
             _priority = State(initialValue: issue.priority)
             _status = State(initialValue: issue.status)
             let f = ISO8601DateFormatter(); f.formatOptions = [.withFullDate]
@@ -43,7 +47,6 @@ struct AddIssueView: View {
             _title = State(initialValue: "")
             _notes = State(initialValue: AttributedString())
             _notesSelection = State(initialValue: AttributedTextSelection())
-            _odo = State(initialValue: "\(viewModel.currentInstrumentReading)")
             _priority = State(initialValue: "medium")
             _status = State(initialValue: "new")
             _date = State(initialValue: Date())
@@ -72,8 +75,8 @@ struct AddIssueView: View {
 
             FormField(
                 viewModel.odometerFieldTitle,
-                unit: "km",
-                hint: viewModel.odometerTotalHint(reading: odo, on: date)
+                unit: viewModel.distanceUnit.rawValue,
+                hint: viewModel.odometerHint(reading: parsedOdo, on: date)
             ) {
                 TextField("", text: $odo)
                     .keyboardType(.numberPad)
@@ -164,8 +167,9 @@ struct AddIssueView: View {
         switch s { case "in_progress": return "In Arbeit"; case "done": return "Erledigt"; default: return "Neu" }
     }
 
+    /// Instrument reading in km.
     private var parsedOdo: Int? {
-        Int(odo.trimmingCharacters(in: .whitespaces))
+        viewModel.distanceUnit.kilometers(fromInput: odo, stored: initialOdo)
     }
 
     private var canSave: Bool {

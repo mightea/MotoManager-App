@@ -262,6 +262,7 @@ struct FuelPriceCard: View {
     let insights: FuelInsights
     let currency: String
     var fuelType: String? = nil
+    var unit: DistanceUnit = .km
     private var year: Int { Calendar.current.component(.year, from: Date()) }
 
     var body: some View {
@@ -289,7 +290,7 @@ struct FuelPriceCard: View {
                 line("Teuerste", "\(String(format: "%.2f", extremes.high.price)) · \(dates(extremes.high.dates))")
             }
             if let perKm = insights.costPerKilometer(inYear: year) {
-                line("Kosten pro km (\(String(year)))", "≈ " + Formatters.costPerKilometer(perKm, currency: currency))
+                line("Kosten pro \(unit.rawValue) (\(String(year)))", "≈ " + Formatters.costPerKilometer(perKm, currency: currency, unit: unit))
             }
             if insights.latestPrice == nil {
                 Text("Noch keine Preise erfasst.")

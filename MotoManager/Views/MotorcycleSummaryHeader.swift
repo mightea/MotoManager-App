@@ -158,7 +158,7 @@ struct MotorcycleSummaryHeader<Actions: View>: View {
         if !isAccessibility, !isNarrow,
            let year = motorcycle.modelYear.flatMap(Formatters.modelYear) { items.append(year) }
         if let plate = motorcycle.numberPlate, !plate.isEmpty { items.append(plate) }
-        items.append(Formatters.kilometers(motorcycle.latestOdo ?? motorcycle.initialOdo))
+        items.append(Formatters.distance(motorcycle.latestOdo ?? motorcycle.initialOdo, motorcycle.distanceUnit))
         return items.joined(separator: " · ")
     }
 

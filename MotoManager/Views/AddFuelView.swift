@@ -17,6 +17,8 @@ import SwiftUI
 struct AddFuelView: View {
     @ObservedObject var viewModel: MotorcycleDetailViewModel
     let existingRecord: SDMaintenanceRecord?
+    /// Instrument reading the field was prefilled with, in km.
+    private let initialOdo: Int
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private enum Field: Hashable { case odo, liters, price, total }
@@ -57,6 +59,10 @@ struct AddFuelView: View {
     init(viewModel: MotorcycleDetailViewModel, existingRecord: SDMaintenanceRecord? = nil) {
         self.viewModel = viewModel
         self.existingRecord = existingRecord
+        // The field holds what the instrument shows (see `Odometer`).
+        initialOdo = existingRecord.map { viewModel.instrumentReading(total: $0.odo, on: $0.date) }
+            ?? viewModel.currentInstrumentReading
+        _odo = State(initialValue: viewModel.odometerFieldText(initialOdo))
 
         _currencies = State(initialValue: CacheStore.shared.load([Currency].self, key: CacheKey.currencies) ?? [])
 
@@ -73,8 +79,6 @@ struct AddFuelView: View {
         _date = State(initialValue: Date())
 
         if let record = existingRecord {
-            // The field holds what the instrument shows (see `Odometer`).
-            _odo = State(initialValue: "\(viewModel.instrumentReading(total: record.odo, on: record.date))")
             _liters = State(initialValue: record.fuelAmount.map { Self.numberString($0) } ?? "")
             _fuelType = State(initialValue: record.fuelType ?? "98")
             _locationName = State(initialValue: record.locationName ?? "")
@@ -101,7 +105,6 @@ struct AddFuelView: View {
                 _coupleSource = State(initialValue: .total)
             }
         } else {
-            _odo = State(initialValue: "\(viewModel.currentInstrumentReading)")
             _currency = State(initialValue: Self.defaultCurrency(for: viewModel))
 
             // Seed price from the previous fuel entry's per-liter cost so the
@@ -258,7 +261,7 @@ struct AddFuelView: View {
     /// NavigationStack, so the items land in the keyboard bar.
     private var fieldStack: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-            numericField(viewModel.odometerFieldTitle, unit: "km", text: $odo, field: .odo, hint: odoHint) {
+            numericField(viewModel.odometerFieldTitle, unit: viewModel.distanceUnit.rawValue, text: $odo, field: .odo, hint: odoHint) {
                 Button {
                     focused = nil
                     showingOdoScanner = true
@@ -420,8 +423,9 @@ struct AddFuelView: View {
         Double(total.replacingOccurrences(of: ",", with: ".")) ?? 0
     }
 
+    /// Instrument reading in km.
     private var odoValue: Int {
-        Int(odo) ?? 0
+        viewModel.distanceUnit.kilometers(fromInput: odo, stored: initialOdo) ?? 0
     }
 
     private var canSave: Bool {
@@ -436,15 +440,15 @@ struct AddFuelView: View {
         var parts: [String] = []
         // After an odometer change the typed value is the instrument reading;
         // say what it amounts to.
-        if let total = viewModel.odometerTotalHint(reading: odo, on: date) {
+        if let total = viewModel.odometerHint(reading: odo.isEmpty ? nil : odoValue, on: date) {
             parts.append(total)
         }
         if let prev = previousFuelEntry {
             // Compared as the instrument showed it, like the typed value.
             let prevReading = viewModel.instrumentReading(total: prev.odo, on: prev.date)
-            var hint = "vorherige Tankung \(Formatters.kilometers(prevReading))"
-            if existingRecord == nil, let typed = Int(odo), typed + viewModel.odometerOffset(on: date) > prev.odo {
-                hint += " · +\(Formatters.kilometers(typed + viewModel.odometerOffset(on: date) - prev.odo))"
+            var hint = "vorherige Tankung \(Formatters.distance(prevReading, viewModel.distanceUnit))"
+            if existingRecord == nil, odoValue + viewModel.odometerOffset(on: date) > prev.odo {
+                hint += " · +\(Formatters.distance(odoValue + viewModel.odometerOffset(on: date) - prev.odo, viewModel.distanceUnit))"
             }
             parts.append(hint)
         }

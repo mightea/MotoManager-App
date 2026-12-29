@@ -38,6 +38,12 @@ struct Motorcycle: Codable, Identifiable {
     /// 065). Optional with a default so older cached blobs and servers decode.
     var odometerChanges: [OdometerChange]? = nil
 
+    /// "km" | "mi" (backend migration 070); nil from older servers and caches.
+    var odometerUnit: String? = nil
+
+    /// Unit this bike is shown and edited in. Stored distances are km.
+    var distanceUnit: DistanceUnit { odometerUnit.flatMap(DistanceUnit.init) ?? .km }
+
     var odometerChangeList: [OdometerChange] { odometerChanges ?? [] }
 
     /// Offset between the stored totals and the instrument on `date`.
@@ -49,7 +55,7 @@ struct Motorcycle: Codable, Identifiable {
         case id, make, model
         case modelYear = "fabricationDate"
         case userId, vin, engineNumber, vehicleNr, numberPlate, image, isVeteran, hasSidecar, firstRegistration, initialOdo, manualOdo, purchaseDate, purchasePrice, normalizedPurchasePrice, currencyCode, fuelTankSize, seriesId
-        case openIssues, maintenanceCount, latestOdo, odometerChanges
+        case openIssues, maintenanceCount, latestOdo, odometerChanges, odometerUnit
     }
     
     static let mock = Motorcycle(

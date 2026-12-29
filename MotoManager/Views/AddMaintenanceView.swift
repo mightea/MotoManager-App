@@ -62,6 +62,8 @@ struct AddMaintenanceView: View {
     @State private var viscosity: String
     @State private var oilType: String          // "" = none
 
+    /// Instrument reading the odometer field was prefilled with, in km.
+    private let initialOdo: Int
     @State private var odo: String
     @State private var cost: String
     @State private var currency: String
@@ -88,6 +90,10 @@ struct AddMaintenanceView: View {
         self.existingRecord = existingRecord
         self.resolvingIssue = resolvingIssue
         self.onSaved = onSaved
+        // The field holds what the instrument shows (see `Odometer`).
+        initialOdo = existingRecord.map { viewModel.instrumentReading(total: $0.odo, on: $0.date) }
+            ?? viewModel.currentInstrumentReading
+        _odo = State(initialValue: viewModel.odometerFieldText(initialOdo))
         if let r = existingRecord {
             let raw = r.recordType.lowercased()
             let normalized = MaintenanceCategory.normalize(type: raw, fluidType: r.fluidType)
@@ -117,8 +123,6 @@ struct AddMaintenanceView: View {
             _fluidType = State(initialValue: normalized.fluidType ?? "engineoil")
             _viscosity = State(initialValue: r.viscosity ?? "")
             _oilType = State(initialValue: r.oilType ?? "")
-            // The field holds what the instrument shows (see `Odometer`).
-            _odo = State(initialValue: "\(viewModel.instrumentReading(total: r.odo, on: r.date))")
             _cost = State(initialValue: r.cost.map { String($0) } ?? "")
             _currency = State(initialValue: r.currency ?? viewModel.motorcycle.currencyCode ?? "CHF")
             // Legacy records carry their text in `summary`; markup never
@@ -141,7 +145,6 @@ struct AddMaintenanceView: View {
             _fluidType = State(initialValue: "engineoil")
             _viscosity = State(initialValue: "")
             _oilType = State(initialValue: "")
-            _odo = State(initialValue: "\(viewModel.currentInstrumentReading)")
             _cost = State(initialValue: "")
             _currency = State(initialValue: viewModel.motorcycle.currencyCode ?? "CHF")
             // The defect's title (and notes) become the repair description,
@@ -185,10 +188,10 @@ struct AddMaintenanceView: View {
 
             FormField(
                 viewModel.odometerFieldTitle,
-                unit: "km",
+                unit: viewModel.distanceUnit.rawValue,
                 hint: odoIsValid
-                    ? viewModel.odometerTotalHint(reading: odo, on: date)
-                    : "Bitte einen gültigen Kilometerstand eingeben."
+                    ? viewModel.odometerHint(reading: parsedOdo, on: date)
+                    : "Bitte einen gültigen \(viewModel.odometerFieldTitle) eingeben."
             ) {
                 HStack(spacing: Theme.Spacing.s) {
                     TextField("", text: $odo, prompt: formPrompt("0"))
@@ -471,11 +474,9 @@ struct AddMaintenanceView: View {
         return formType == "brake" ? brakeComponent : formType
     }
 
-    /// Kilometerstand as entered (digits only, whitespace ignored).
+    /// Instrument reading in km (digits only, whitespace ignored).
     private var parsedOdo: Int? {
-        let trimmed = odo.trimmingCharacters(in: .whitespaces)
-        guard let value = Int(trimmed), value >= 0 else { return nil }
-        return value
+        viewModel.distanceUnit.kilometers(fromInput: odo, stored: initialOdo)
     }
 
     /// Empty cost means "none" (0); anything else must parse.

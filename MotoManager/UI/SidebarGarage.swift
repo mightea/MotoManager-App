@@ -60,7 +60,7 @@ struct SidebarGarage: View {
                         .font(.subheadline.weight(.bold))
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(Formatters.kilometers(motorcycle.latestOdo ?? motorcycle.initialOdo))
+                    Text(Formatters.distance(motorcycle.latestOdo ?? motorcycle.initialOdo, motorcycle.distanceUnit))
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)

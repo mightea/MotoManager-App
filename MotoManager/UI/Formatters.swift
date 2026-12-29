@@ -133,6 +133,23 @@ enum Formatters {
         return "\(number) km"
     }
 
+    /// A stored distance in the bike's unit, e.g. `"48'000 mi"`.
+    static func distance(_ km: Int, _ unit: DistanceUnit) -> String {
+        guard unit == .mi else { return kilometers(km) }
+        let miles = unit.value(fromKilometers: km)
+        return "\(groupedIntFormatter.string(from: NSNumber(value: miles)) ?? "\(miles)") mi"
+    }
+
+    /// Like `distance`, with the kilometres added on a mile bike.
+    static func distanceWithKilometers(_ km: Int, _ unit: DistanceUnit) -> String {
+        unit == .mi ? "\(distance(km, .mi)) · \(kilometers(km))" : kilometers(km)
+    }
+
+    /// Odometer for VoiceOver, e.g. `"Tachostand 48000 Meilen"`.
+    static func spokenOdometer(_ km: Int, _ unit: DistanceUnit) -> String {
+        unit == .mi ? "Tachostand \(unit.value(fromKilometers: km)) Meilen" : "Kilometerstand \(km)"
+    }
+
     // MARK: - Currency
 
     /// e.g. `currency(12.5, code: "CHF") -> "CHF 12.50"`.
@@ -163,13 +180,14 @@ enum Formatters {
         }
     }
 
-    /// Cost-per-kilometer display. For currencies with a minor unit this shows
+    /// Cost-per-distance display for a cost per KILOMETER, shown per `unit`. For currencies with a minor unit this shows
     /// e.g. `"12.3 Rp."` (CHF); otherwise it falls back to `"USD 0.12/km"`
     /// rather than mislabeling every currency as Swiss Rappen.
-    static func costPerKilometer(_ value: Double, currency: String) -> String {
+    static func costPerKilometer(_ value: Double, currency: String, unit: DistanceUnit = .km) -> String {
+        let value = value * unit.kilometersPerUnit
         if let minor = minorUnitLabel(for: currency) {
             return String(format: "%.1f %@", value * 100, minor)
         }
-        return String(format: "%@ %.2f/km", currency, value)
+        return String(format: "%@ %.2f/%@", currency, value, unit.rawValue)
     }
 }

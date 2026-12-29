@@ -163,7 +163,7 @@ struct FuelListView: View {
             StatTile(eyebrow: "Liter", value: String(format: "%.0f", trailingYearLiters),
                      unit: "letzte 12 Monate"),
             StatTile(eyebrow: "Strecke",
-                     value: insights.trailingYearDistance().map { Formatters.kilometers($0) } ?? "—",
+                     value: insights.trailingYearDistance().map { Formatters.distance($0, viewModel.distanceUnit) } ?? "—",
                      unit: "letzte 12 Monate")
         ]
     }
@@ -187,12 +187,12 @@ struct FuelListView: View {
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .top, spacing: Theme.Spacing.listSection) {
                             FuelMonthlyCostCard(insights: insights, currency: currency)
-                            FuelPriceCard(insights: insights, currency: currency)
+                            FuelPriceCard(insights: insights, currency: currency, unit: viewModel.distanceUnit)
                         }
                         .frame(minWidth: 560)
                         VStack(spacing: Theme.Spacing.listSection) {
                             FuelMonthlyCostCard(insights: insights, currency: currency)
-                            FuelPriceCard(insights: insights, currency: currency)
+                            FuelPriceCard(insights: insights, currency: currency, unit: viewModel.distanceUnit)
                         }
                     }
                     .cardRow()
@@ -249,7 +249,8 @@ struct FuelListView: View {
                                 averageConsumption: averageConsumption,
                                 currency: currency,
                                 trip: tripDistances[record.clientId],
-                                averagePrice: averagePricePerLiter
+                                averagePrice: averagePricePerLiter,
+                                unit: viewModel.distanceUnit
                             )
                         }
                         .buttonStyle(.plain)
@@ -281,6 +282,7 @@ struct FuelRow: View {
     var trip: Int? = nil
     /// Fleet-average price per liter, for tinting expensive/cheap fills.
     var averagePrice: Double = 0
+    var unit: DistanceUnit = .km
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     /// Skeleton stand-in for the loading state (rendered `.redacted`).
@@ -304,7 +306,7 @@ struct FuelRow: View {
     /// "161 km · CHF 1.87/L": the trip (or the odometer for the oldest
     /// record) and the price per liter.
     private var detailLine: String {
-        var parts = [trip.map { "\($0) km" } ?? Formatters.kilometers(record.odo)]
+        var parts = [Formatters.distance(trip ?? record.odo, unit)]
         if let price = record.pricePerUnit, price > 0 {
             parts.append("\(Formatters.currency(price, code: currency))/L")
         }
@@ -435,9 +437,9 @@ struct FuelRow: View {
             parts.append("\(String(format: "%.1f", amount)) Liter")
         }
         if let trip {
-            parts.append("\(trip) Kilometer seit der letzten Tankung")
+            parts.append("\(unit.value(fromKilometers: trip)) \(unit.name) seit der letzten Tankung")
         } else {
-            parts.append("Kilometerstand \(record.odo)")
+            parts.append(Formatters.spokenOdometer(record.odo, unit))
         }
         if let station = record.locationName, !station.isEmpty {
             parts.append("bei \(station)")

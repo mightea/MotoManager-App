@@ -147,7 +147,7 @@ struct MaintenanceDetailView: View {
                 statCard(eyebrow: "KOSTEN",
                          value: record.cost.map { Formatters.currency($0, code: currency, fractionDigits: 0) } ?? "—",
                          accent: category.tint)
-                statCard(eyebrow: "BEI", value: Formatters.kilometers(record.odo))
+                statCard(eyebrow: "BEI", value: Formatters.distance(record.odo, viewModel.distanceUnit))
             }
         }
         .listRowInsets(EdgeInsets())
@@ -158,7 +158,8 @@ struct MaintenanceDetailView: View {
         // category pill and the bike subtitle) — repeating them here is noise.
         DetailSection("Übersicht") {
             DetailRow(label: "Datum", value: Formatters.mediumDate(record.date), mono: false)
-            DetailRow(label: "Kilometerstand", value: Formatters.kilometers(record.odo))
+            DetailRow(label: viewModel.distanceUnit == .mi ? "Tachostand" : "Kilometerstand",
+                      value: Formatters.distanceWithKilometers(record.odo, viewModel.distanceUnit))
         }
 
         detailsSection(category)

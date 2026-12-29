@@ -123,12 +123,49 @@ class MotorcycleViewModel: ObservableObject {
         await loadMotorcycles()
     }
 
+    // MARK: - Odometer unit
+
+    /// Switches the bike between km and miles. `convertReadings` also turns
+    /// the stored numbers from miles into kilometres, once, on the server.
+    /// Entries still waiting on this device would be pushed unconverted
+    /// afterwards, so they have to go out first.
+    func setOdometerUnit(_ unit: DistanceUnit, convertReadings: Bool, for motorcycle: Motorcycle) async -> Bool {
+        errorMessage = nil
+        if convertReadings {
+            guard await SyncEngine.shared.flushOdometerRecords(motorcycleId: motorcycle.id) else {
+                errorMessage = "Auf diesem Gerät warten noch Einträge auf die Synchronisierung. "
+                    + "Bitte zuerst synchronisieren, dann umstellen."
+                return false
+            }
+        }
+        do {
+            try await NetworkManager.shared.setOdometerUnit(
+                motorcycleId: motorcycle.id, unit: unit, convertReadings: convertReadings)
+        } catch {
+            errorMessage = "Tacho-Einheit konnte nicht umgestellt werden: \(error.localizedDescription)"
+            return false
+        }
+        // Fleet and records together, or the header would show the new unit
+        // over unconverted entries.
+        await SyncEngine.shared.sync(motorcycleIds: [motorcycle.id])
+        await loadMotorcycles()
+        if let index = motorcycles.firstIndex(where: { $0.id == motorcycle.id }),
+           motorcycles[index].distanceUnit != unit {
+            // The reload failed; the switch itself went through.
+            motorcycles[index].odometerUnit = unit.rawValue
+            if selectedMotorcycle?.id == motorcycle.id { selectedMotorcycle = motorcycles[index] }
+            CacheStore.shared.save(motorcycles, key: CacheKey.motorcycles)
+        }
+        return true
+    }
+
     @discardableResult
     func createMotorcycle(
         make: String,
         model: String,
         fabricationDate: String?,
         initialOdo: Int,
+        odometerUnit: DistanceUnit = .km,
         currencyCode: String,
         isVeteran: Bool
     ) async -> Bool {
@@ -141,6 +178,7 @@ class MotorcycleViewModel: ObservableObject {
                 model: model,
                 fabricationDate: fabricationDate,
                 initialOdo: initialOdo,
+                odometerUnit: odometerUnit,
                 currencyCode: currencyCode,
                 isVeteran: isVeteran
             )

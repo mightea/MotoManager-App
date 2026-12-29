@@ -23,18 +23,15 @@ struct OdometerChangeSheet: View {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withFullDate]
         _date = State(initialValue: existing.flatMap { formatter.date(from: $0.date) } ?? Date())
-        _readingBefore = State(initialValue: existing.map { "\($0.readingBefore)" } ?? "")
-        _readingAfter = State(initialValue: existing.map { "\($0.readingAfter)" } ?? "0")
+        _readingBefore = State(initialValue: existing.map { "\(motorcycle.distanceUnit.value(fromKilometers: $0.readingBefore))" } ?? "")
+        _readingAfter = State(initialValue: existing.map { "\(motorcycle.distanceUnit.value(fromKilometers: $0.readingAfter))" } ?? "0")
         _errorMessage = State(initialValue: nil)
     }
 
-    private var before: Int? { Self.parse(readingBefore) }
-    private var after: Int? { Self.parse(readingAfter) }
-
-    private static func parse(_ text: String) -> Int? {
-        guard let value = Int(text.trimmingCharacters(in: .whitespaces)), value >= 0 else { return nil }
-        return value
-    }
+    private var unit: DistanceUnit { motorcycle.distanceUnit }
+    /// The readings in km, like every stored distance.
+    private var before: Int? { unit.kilometers(fromInput: readingBefore, stored: existing?.readingBefore) }
+    private var after: Int? { unit.kilometers(fromInput: readingAfter, stored: existing?.readingAfter) }
 
     private var canSave: Bool {
         before != nil && after != nil && connectivity.isOnline
@@ -43,7 +40,7 @@ struct OdometerChangeSheet: View {
     private var offsetText: String? {
         guard let before, let after else { return nil }
         let offset = before - after
-        return "\(offset >= 0 ? "+" : "−") \(Formatters.kilometers(abs(offset)))"
+        return "\(offset >= 0 ? "+" : "−") \(Formatters.distance(abs(offset), unit))"
     }
 
     var body: some View {
@@ -83,12 +80,12 @@ struct OdometerChangeSheet: View {
             }
 
             HStack(alignment: .top, spacing: Theme.Spacing.m) {
-                FormField("Alter Tacho zeigte", unit: "km") {
+                FormField("Alter Tacho zeigte", unit: unit.rawValue) {
                     TextField("", text: $readingBefore, prompt: formPrompt("z. B. 70000"))
                         .keyboardType(.numberPad)
                         .accessibilityIdentifier("odometerChange.before")
                 }
-                FormField("Neuer Tacho zeigte", unit: "km") {
+                FormField("Neuer Tacho zeigte", unit: unit.rawValue) {
                     TextField("", text: $readingAfter, prompt: formPrompt("0"))
                         .keyboardType(.numberPad)
                         .accessibilityIdentifier("odometerChange.after")

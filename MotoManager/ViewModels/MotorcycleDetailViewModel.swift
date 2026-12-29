@@ -243,7 +243,7 @@ class MotorcycleDetailViewModel: ObservableObject {
     // MARK: - Odometer changes
 
     /// The write functions below take `odo` as the INSTRUMENT reading — what
-    /// the user typed or scanned. Stored values are totals, so the offset of
+    /// the user typed or scanned, in kilometres (see `DistanceUnit`). Stored values are totals, so the offset of
     /// any odometer change in force on the record's day is added here, and
     /// remembered on the record for the push (see `SDMaintenanceRecord.odoOffset`).
     private func totalOdometer(reading: Int, on date: Date) -> (odo: Int, offset: Int) {
@@ -267,18 +267,31 @@ class MotorcycleDetailViewModel: ObservableObject {
         instrumentReading(total: motorcycle.latestOdo ?? motorcycle.initialOdo, on: Self.isoDay(Date()))
     }
 
-    /// The odometer field is a plain "Kilometerstand" until the bike has an
-    /// odometer change; then it is explicitly what the instrument shows.
-    var odometerFieldTitle: String {
-        motorcycle.odometerChangeList.isEmpty ? "Kilometerstand" : "Tachostand"
+    /// Unit this bike's distances are shown and typed in.
+    var distanceUnit: DistanceUnit { motorcycle.distanceUnit }
+
+    /// Field text for an instrument reading in kilometres.
+    func odometerFieldText(_ kilometers: Int) -> String {
+        "\(distanceUnit.value(fromKilometers: kilometers))"
     }
 
-    /// "Gesamt 71'560 km" for a typed instrument reading, or nil when no
-    /// offset applies on `date` (or nothing parseable is typed).
-    func odometerTotalHint(reading: String, on date: Date) -> String? {
+    /// The odometer field is a plain "Kilometerstand" until the bike has an
+    /// odometer change; then, and on a mile bike, it is explicitly what the
+    /// instrument shows.
+    var odometerFieldTitle: String {
+        motorcycle.odometerChangeList.isEmpty && distanceUnit == .km ? "Kilometerstand" : "Tachostand"
+    }
+
+    /// What a typed instrument reading (in kilometres) amounts to: the
+    /// kilometres on a mile bike, and "Gesamt 71'560 km" when an offset
+    /// applies on `date`. nil when there is nothing to add.
+    func odometerHint(reading kilometers: Int?, on date: Date) -> String? {
+        guard let kilometers else { return nil }
+        var parts: [String] = []
+        if distanceUnit == .mi { parts.append("= \(Formatters.kilometers(kilometers))") }
         let offset = odometerOffset(on: date)
-        guard offset != 0, let value = Int(reading.trimmingCharacters(in: .whitespaces)) else { return nil }
-        return "Gesamt \(Formatters.kilometers(value + offset))"
+        if offset != 0 { parts.append("Gesamt \(Formatters.distance(kilometers + offset, distanceUnit))") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     // MARK: - Fuel writes (offline-first via SwiftData + SyncEngine)

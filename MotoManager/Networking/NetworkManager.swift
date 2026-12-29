@@ -323,6 +323,7 @@ class NetworkManager {
         model: String,
         fabricationDate: String?,
         initialOdo: Int,
+        odometerUnit: DistanceUnit = .km,
         currencyCode: String,
         isVeteran: Bool
     ) async throws -> Motorcycle {
@@ -330,6 +331,7 @@ class NetworkManager {
             ("make", make),
             ("model", model),
             ("initialOdo", String(initialOdo)),
+            ("odometerUnit", odometerUnit.rawValue),
             ("currencyCode", currencyCode),
             ("isVeteran", String(isVeteran)),
         ]
@@ -465,6 +467,19 @@ class NetworkManager {
             method: "DELETE", authorized: true)
         let data = try await performRequest(request)
         return try Self.decode(OdometerChangeListResponse.self, from: data).odometerChanges
+    }
+
+    /// Switches the instrument unit; `convertReadings` additionally converts
+    /// the stored readings from miles to km. The server refuses to do that
+    /// twice.
+    func setOdometerUnit(motorcycleId: Int, unit: DistanceUnit, convertReadings: Bool) async throws {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "unit": unit.rawValue, "convertReadings": convertReadings,
+        ] as [String: Any])
+        let request = try makeRequest(
+            path: "/api/motorcycles/\(motorcycleId)/odometer-unit",
+            method: "PUT", authorized: true, jsonBody: body)
+        _ = try await performRequest(request)
     }
 
     func fetchIssues(motorcycleId: Int, since: String? = nil) async throws -> [Issue] {
