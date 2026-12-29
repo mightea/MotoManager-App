@@ -246,6 +246,10 @@ struct MotorcycleSummaryHeader<Actions: View>: View {
 /// white text legible.
 struct MotorcyclePhotoBackground: View {
     let motorcycle: Motorcycle
+    /// Runs on beneath the iPhone Duo's status column. Only for headers
+    /// taller than that column: a shorter one ends halfway down the clock,
+    /// and the system then paints a light halo around the camera.
+    var fillsWidth = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -279,7 +283,7 @@ struct MotorcyclePhotoBackground: View {
                 }
             }
         }
-        .ignoresSafeArea(.container, edges: .top)
+        .ignoresSafeArea(.container, edges: fillsWidth ? [.top, .horizontal] : .top)
         .accessibilityHidden(true)
     }
 }

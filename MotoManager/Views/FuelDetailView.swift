@@ -14,7 +14,7 @@ struct FuelDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var showingEdit = false
+    @Environment(\.workspaceSheets) private var sheets
     @State private var didAutoDismiss = false
     @State private var width: CGFloat = 0
     /// Captured at init so the auto-pop guard never reads a deleted model.
@@ -58,6 +58,7 @@ struct FuelDetailView: View {
                 } else {
                     heroCard(comparison)
                     tiles(comparison, vertical: false)
+                        .padding(.top, Theme.Spacing.listSection)
                 }
             }
             .cardRow()
@@ -113,14 +114,14 @@ struct FuelDetailView: View {
                         .disabled(comparison.next == nil)
                         .keyboardShortcut(.rightArrow, modifiers: [])
                 }
-                Button("Bearbeiten") { showingEdit = true }
+                Button("Bearbeiten") {
+                    // Delete lives in the edit sheet, away from a stray tap.
+                    sheets?.present { [viewModel, record] in
+                        AddFuelView(viewModel: viewModel, existingRecord: record)
+                    }
+                }
                     .accessibilityIdentifier("fuel.detail.edit")
             }
-        }
-        .sheet(isPresented: $showingEdit) {
-            // Delete lives in the edit sheet, away from a stray tap.
-            AddFuelView(viewModel: viewModel, existingRecord: record)
-                .glassSheet()
         }
         // Pop back if the record disappears underneath us (remote delete via
         // sync, or delete from within the edit sheet).

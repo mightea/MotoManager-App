@@ -530,7 +530,7 @@ struct MaintenanceLogsView: View {
         }
         // Explicit, like the maintenance rows: the wide-layout list column
         // otherwise paints unstyled rows grey.
-        .listRowBackground(Theme.Colors.backgroundElevated)
+        .cardRowBackground(Theme.Colors.backgroundElevated)
         .accessibilityIdentifier("service.issue.\(issue.clientId)")
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if done {
@@ -903,7 +903,7 @@ private struct OdometerChangeRow: View {
             Spacer(minLength: 0)
         }
         .padding(.vertical, 2)
-        .listRowBackground(Theme.Colors.primary.opacity(0.10))
+        .cardRowBackground(Theme.Colors.primary.opacity(0.10))
         .accessibilityElement(children: .combine)
     }
 }

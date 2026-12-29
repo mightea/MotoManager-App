@@ -142,7 +142,8 @@ struct GarageView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("garage.motorcycle.\(motorcycle.id)")
-                    .listRowBackground(isActive ? Theme.Colors.primary.opacity(0.14) : nil)
+                    .listRowBackground(isActive ? Theme.Colors.primary.opacity(0.14)
+                                            .ignoresSafeArea(.container, edges: .horizontal) : nil)
                     .contextMenu {
                         Button("Bearbeiten", systemImage: "pencil") { editingMotorcycle = motorcycle }
                     }

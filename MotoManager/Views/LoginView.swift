@@ -154,12 +154,16 @@ struct LoginView: View {
     }
 
     private var stripe: some View {
-        VStack(spacing: 0) {
-            MotorsportStripe()
-                .padding(.top, 50)
-            Spacer()
+        GeometryReader { proxy in
+            VStack(spacing: 0) {
+                MotorsportStripe()
+                    // Below the status bar; along the edge where there is
+                    // none (iPhone Duo), or it crosses the brand line.
+                    .padding(.top, proxy.safeAreaInsets.top >= 20 ? 50 : 0)
+                Spacer()
+            }
+            .ignoresSafeArea(.container, edges: .top)
         }
-        .ignoresSafeArea(.container, edges: .top)
     }
 
     // MARK: - Brand block

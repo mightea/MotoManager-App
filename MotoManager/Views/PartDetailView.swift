@@ -9,12 +9,7 @@ struct PartDetailView: View {
     @ObservedObject var viewModel: PartsViewModel
     @Environment(\.dismiss) private var dismiss
 
-    @State private var showingEdit = false
-    @State private var showingAddStock = false
-    @State private var editingStock: SDPartStock?
-    @State private var showingAddConsumption = false
-    /// "Beim Mangel verbuchen": the defect the consumption is booked for.
-    @State private var bookingIssue: SDIssue?
+    @Environment(\.workspaceSheets) private var sheets
     @State private var showingPrintLabel = false
     @State private var printingLocation: SDStorageLocation?
     @State private var didAutoDismiss = false
@@ -48,6 +43,28 @@ struct PartDetailView: View {
     /// this is what was spent on the part — "Einkaufswert", not a live value.
     private var totalStockValue: Double {
         stocks.reduce(0) { $0 + ($1.normalizedPrice ?? $1.price ?? 0) }
+    }
+
+    // MARK: - Forms
+
+    private func editPart() {
+        sheets?.present { [viewModel, part] in AddPartView(viewModel: viewModel, existingPart: part) }
+    }
+
+    private func editStock(_ stock: SDPartStock?) {
+        sheets?.present { [viewModel, part] in
+            AddPartStockView(viewModel: viewModel, part: part, existingStock: stock)
+        }
+    }
+
+    private func bookConsumption(notes: String? = nil) {
+        sheets?.present { [viewModel, part] in
+            if let notes {
+                AddPartConsumptionView(viewModel: viewModel, part: part, initialNotes: notes)
+            } else {
+                AddPartConsumptionView(viewModel: viewModel, part: part)
+            }
+        }
     }
 
     var body: some View {
@@ -102,7 +119,7 @@ struct PartDetailView: View {
                 }
                 .accessibilityLabel("Etikett drucken")
                 .disabled(part.serverId == nil)
-                Button { showingEdit = true } label: {
+                Button(action: editPart) {
                     Image(systemName: "pencil")
                 }
                 .accessibilityLabel("Bearbeiten")
@@ -124,26 +141,6 @@ struct PartDetailView: View {
                 }
                 .accessibilityLabel("Mehr")
             }
-        }
-        .sheet(isPresented: $showingEdit) {
-            AddPartView(viewModel: viewModel, existingPart: part)
-                .glassSheet()
-        }
-        .sheet(isPresented: $showingAddStock) {
-            AddPartStockView(viewModel: viewModel, part: part)
-                .glassSheet()
-        }
-        .sheet(item: $editingStock) { stock in
-            AddPartStockView(viewModel: viewModel, part: part, existingStock: stock)
-                .glassSheet()
-        }
-        .sheet(isPresented: $showingAddConsumption) {
-            AddPartConsumptionView(viewModel: viewModel, part: part)
-                .glassSheet()
-        }
-        .sheet(item: $bookingIssue) { issue in
-            AddPartConsumptionView(viewModel: viewModel, part: part, initialNotes: "Mangel: \(issue.title)")
-                .glassSheet()
         }
         .sheet(isPresented: $showingPrintLabel) {
             if let content = partLabelContent {
@@ -275,7 +272,8 @@ struct PartDetailView: View {
                     .monospaced()
                     .foregroundStyle(.secondary)
                 Button {
-                    bookingIssue = issue
+                    // "Beim Mangel verbuchen": note the defect it is booked for.
+                    bookConsumption(notes: "Mangel: \(issue.title)")
                 } label: {
                     Label("Beim Mangel verbuchen", systemImage: "minus.circle")
                         .font(.footnote.weight(.semibold))
@@ -422,7 +420,7 @@ struct PartDetailView: View {
                 }
                 .accessibilityElement(children: .combine)
                 Spacer(minLength: 0)
-                Button { showingAddConsumption = true } label: {
+                Button { bookConsumption() } label: {
                     Image(systemName: "minus")
                         .font(.title3.weight(.bold))
                         .frame(width: 44, height: 44)
@@ -432,7 +430,7 @@ struct PartDetailView: View {
                 .disabled(onHand < 1)
                 .accessibilityLabel("Verbrauch erfassen")
                 .accessibilityIdentifier("part.consume")
-                Button { showingAddStock = true } label: {
+                Button { editStock(nil) } label: {
                     Image(systemName: "plus")
                         .font(.title3.weight(.bold))
                         .foregroundStyle(.white)
@@ -541,7 +539,7 @@ struct PartDetailView: View {
             ForEach(history, id: \.id) { entry in
                 switch entry {
                 case .stock(let stock):
-                    Button { editingStock = stock } label: { stockRow(stock) }
+                    Button { editStock(stock) } label: { stockRow(stock) }
                         .buttonStyle(.plain)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             // No destructive role: that animates the row away

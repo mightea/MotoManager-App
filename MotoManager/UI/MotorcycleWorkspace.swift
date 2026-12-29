@@ -39,6 +39,7 @@ struct MotorcycleWorkspace<Actions: View, Content: View>: View {
         }
         .environment(\.workspaceHeader,
                      sizeClass == .compact ? WorkspaceHeaderContext(metrics: metrics, scroll: scroll) : nil)
+        .modifier(WorkspaceSheetHost())
         .background(Theme.Colors.background)
     }
 
@@ -170,7 +171,7 @@ struct RegularWorkspaceHeader<Actions: View>: View {
         .padding(.top, 64)
         .padding(.bottom, Theme.Spacing.m)
         .frame(maxWidth: .infinity)
-        .background { MotorcyclePhotoBackground(motorcycle: motorcycle) }
+        .background { MotorcyclePhotoBackground(motorcycle: motorcycle, fillsWidth: true) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("workspace.header")
     }
@@ -435,8 +436,15 @@ extension View {
 
 extension View {
     func selectedRecord(_ selected: Bool) -> some View {
-        listRowBackground(selected ? Theme.Colors.primary.opacity(0.12) : Theme.Colors.backgroundElevated)
+        cardRowBackground(selected ? Theme.Colors.primary.opacity(0.12) : Theme.Colors.backgroundElevated)
             .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// A row colour that fills the whole card. On the iPhone Duo the camera
+    /// and the tab rail take a safe area on one side; a plain colour stops
+    /// there, while the card itself runs on beneath the rail.
+    func cardRowBackground(_ color: Color) -> some View {
+        listRowBackground(color.ignoresSafeArea(.container, edges: .horizontal))
     }
 }
 

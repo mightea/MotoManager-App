@@ -10,7 +10,7 @@ struct MaintenanceDetailView: View {
     @ObservedObject var viewModel: MotorcycleDetailViewModel
     @ObservedObject var partsVM: PartsViewModel
     @Environment(\.dismiss) private var dismiss
-    @State private var showingEdit = false
+    @Environment(\.workspaceSheets) private var sheets
     @State private var confirmingDelete = false
     @State private var didAutoDismiss = false
     @State private var selectedPart: SDPart?
@@ -40,7 +40,11 @@ struct MaintenanceDetailView: View {
         )
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button { showingEdit = true } label: {
+                Button {
+                    sheets?.present { [viewModel, record] in
+                        AddMaintenanceView(viewModel: viewModel, existingRecord: record)
+                    }
+                } label: {
                     Image(systemName: "pencil")
                 }
                 .accessibilityLabel("Bearbeiten")
@@ -49,10 +53,6 @@ struct MaintenanceDetailView: View {
                 }
                 .accessibilityLabel("Löschen")
             }
-        }
-        .sheet(isPresented: $showingEdit) {
-            AddMaintenanceView(viewModel: viewModel, existingRecord: record)
-                .glassSheet()
         }
         .navigationDestination(item: $selectedPart) { part in
             PartDetailView(part: part, viewModel: partsVM)

@@ -661,7 +661,7 @@ struct ReaderPanel: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .listRowBackground(index == search.index ? Color.yellow.opacity(0.25) : Theme.Colors.backgroundElevated)
+                    .cardRowBackground(index == search.index ? Color.yellow.opacity(0.25) : Theme.Colors.backgroundElevated)
                 }
                 if search.query.count >= 2 && search.results.isEmpty {
                     Text("Keine Treffer").foregroundStyle(.secondary)
