@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.27.0](https://github.com/mightea/MotoManager-App/compare/v0.26.0...v0.27.0) (2026-12-29)
+
+
+### Features
+
+* show and enter a motorcycle's distances in miles ([5f5551b](https://github.com/mightea/MotoManager-App/commit/5f5551bce37877dcb8649609caca0c66e13928f5))
+* show start attempts and failed starts of the battery monitor ([aa597eb](https://github.com/mightea/MotoManager-App/commit/aa597eba19c5bae61f7da70e1e57a67ea32be115))
+
+
+### Bug Fixes
+
+* show the fill-up before the edited one as previous fill-up ([e76c7a6](https://github.com/mightea/MotoManager-App/commit/e76c7a67f7f559d5cc32152ee458c08b5215905f))
+
 ## [0.26.0](https://github.com/mightea/MotoManager-App/compare/v0.25.0...v0.26.0) (2026-12-23)
 
 
