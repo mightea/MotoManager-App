@@ -313,6 +313,20 @@ class MotorcycleDetailViewModel: ObservableObject {
         }
     }
 
+    /// The fill-up before one on `date`. For a saved entry (`editing`) that is
+    /// never the entry itself, nor a later one of the same day.
+    func previousFuelRecord(before date: Date, editing record: SDMaintenanceRecord?) -> SDMaintenanceRecord? {
+        let day = Self.isoDay(date)
+        return fuelRecords
+            .filter { other in
+                guard other.clientId != record?.clientId else { return false }
+                let otherDay = String(other.date.prefix(10))
+                if otherDay == day, let record { return other.odo <= record.odo }
+                return otherDay <= day
+            }
+            .max { ($0.date.prefix(10), $0.odo) < ($1.date.prefix(10), $1.odo) }
+    }
+
     /// Per-liter price of the most recent fuel entry, used to seed the form.
     var lastFuelPerLiter: Double? {
         fuelRecords.compactMap { $0.pricePerUnit }.first

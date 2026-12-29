@@ -433,7 +433,7 @@ struct AddFuelView: View {
     }
 
     private var previousFuelEntry: SDMaintenanceRecord? {
-        viewModel.fuelRecords.first
+        viewModel.previousFuelRecord(before: date, editing: existingRecord)
     }
 
     private var odoHint: String? {
